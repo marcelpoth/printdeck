@@ -78,6 +78,7 @@ export function Printers() {
 
 function Camera({ id }: { id: number }) {
   const [src, setSrc] = useState('');
+  const [problem, setProblem] = useState('');
   useEffect(() => {
     let stop = false;
     let last = '';
@@ -85,7 +86,9 @@ function Camera({ id }: { id: number }) {
       if (stop || document.hidden) return;
       try {
         const res = await fetch(`/api/printers/${id}/camera.jpg`);
-        if (!res.ok || stop) return;
+        if (stop) return;
+        if (!res.ok) return setProblem((await res.json().catch(() => null))?.problem ?? '');
+        setProblem('');
         const url = URL.createObjectURL(await res.blob());
         setSrc(url);
         if (last) URL.revokeObjectURL(last);
@@ -99,7 +102,7 @@ function Camera({ id }: { id: number }) {
       clearInterval(timer);
     };
   }, [id]);
-  return <div className="camera">{src ? <img src={src} alt="Printer camera" /> : <span className="muted">Waiting for the camera…</span>}</div>;
+  return <div className="camera">{src && !problem ? <img src={src} alt="Printer camera" /> : <span className="muted camera-msg">{problem || 'Waiting for the camera…'}</span>}</div>;
 }
 
 function SlotModal({ printerId, tray, spools, onClose, reload }: { printerId: number; tray: Tray; spools: any[]; onClose: () => void; reload: () => void }) {

@@ -11,6 +11,8 @@ const FTP_PORT = Number(process.env.BAMBU_FTP_PORT || 990);
 
 export const ACTIVE_STATES = ['RUNNING', 'PREPARE', 'SLICING', 'PAUSE'];
 export const RTSP_MODELS = ['X1C', 'X1E', 'X1', 'H2D', 'H2S', 'P2S'];
+/** Models without a chamber temperature sensor: they report a meaningless fixed value. */
+const NO_CHAMBER_SENSOR = ['P1P', 'P1S', 'A1', 'A1 mini'];
 
 export interface Tray { ams_id: number; tray_id: number; type: string; color: string; name: string; remain: number }
 export interface PrinterState {
@@ -194,7 +196,7 @@ export class PrinterConn extends EventEmitter {
       nozzle_target: num(r.nozzle_target_temper),
       bed: num(r.bed_temper),
       bed_target: num(r.bed_target_temper),
-      chamber: r.chamber_temper === undefined ? null : num(r.chamber_temper),
+      chamber: r.chamber_temper === undefined || NO_CHAMBER_SENSOR.includes(this.row.model) ? null : num(r.chamber_temper),
       job_name: r.subtask_name || r.gcode_file || '',
       speed_level: num(r.spd_lvl, 2),
       light: (r.lights_report ?? []).some((l: any) => l.node === 'chamber_light' && l.mode === 'on'),
