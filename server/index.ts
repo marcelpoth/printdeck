@@ -13,6 +13,8 @@ import { parse3mf } from './threemf.ts';
 import { notify, channelNames } from './notify.ts';
 import { loadErrorTexts } from './errors.ts';
 import { readiness, startJob, runSchedule, syncSpools } from './queue.ts';
+import { addFile, cleanName, storagePath, queueFile, scanInbox, INBOX_DIR } from './library.ts';
+import { nextJobFor, plateCleared, syncOrder, queueOrder, search } from './flow.ts';
 import { trackState, expireStarting, finalizeJob, setJobFilaments, recalcCosts, requestCancel } from './jobs.ts';
 
 const PORT = Number(process.env.PORT || 8080);
@@ -122,6 +124,14 @@ const printerRow = (id: any) => get('SELECT * FROM printers WHERE id = ?', id) ?
 
 app.get('/api/printers', async () => all('SELECT * FROM printers ORDER BY name').map(publicPrinter));
 app.get('/api/printers/state', async () => printers.states());
+// What each printer could print next, for one-click starts.
+app.get('/api/printers/next', async () =>
+  Object.fromEntries(all('SELECT * FROM printers WHERE enabled = 1').map((p) => {
+    const next = nextJobFor(p);
+    return [p.id, next ? { id: next.job.id, name: next.job.name } : null];
+  })));
+app.post('/api/printers/:id/plate-clear', async (req: any) => plateCleared(printerRow(req.params.id), !!req.body?.start_next));
+app.get('/api/search', async (req: any) => (String(req.query.q ?? '').trim().length < 2 ? [] : search(String(req.query.q).trim())));
 app.post('/api/printers', async (req: any) => {
   for (const f of ['name', 'ip', 'serial', 'access_code']) if (!req.body?.[f]) throw fail(400, `Missing ${f.replace('_', ' ')}`);
   const id = insert('printers', PRINTER_FIELDS, req.body);
@@ -180,6 +190,7 @@ setInterval(() => {
   for (const send of listeners) send(JSON.stringify(states));
 }, 1000);
 setInterval(expireStarting, 30_000);
+setInterval(scanInbox, 5000);
 setInterval(() => runSchedule().catch((e) => app.log.error(e)), 20_000);
 
 app.get('/api/events', (req, reply) => {
@@ -214,12 +225,6 @@ app.post('/api/spools/:id/assign', async (req: any) => {
 });
 
 // ---------- Model library ----------
-const kindOf = (name: string) => {
-  const n = name.toLowerCase();
-  if (n.endsWith('.3mf')) return '3mf';
-  if (n.endsWith('.gcode') || n.endsWith('.bgcode')) return 'gcode';
-  return ['stl', 'step', 'stp', 'obj', 'scad', 'f3d'].find((e) => n.endsWith('.' + e)) ?? 'other';
-};
 const fileRow = (id: any) => get('SELECT * FROM files WHERE id = ?', id) ?? (() => { throw fail(404, 'File not found'); })();
 const publicFile = (f: any) => ({ ...f, path: undefined, plates: JSON.parse(f.plates), thumb: !!f.thumb });
 
@@ -232,24 +237,14 @@ app.post('/api/files', async (req: any) => {
       if (part.fieldname === 'project_id' && part.value) projectId = Number(part.value);
       continue;
     }
-    const name = path.basename(part.filename || 'file').replace(/[\x00-\x1f\\/]/g, '_');
-    const stored = path.join(FILES_DIR, `${Date.now()}-${randomBytes(4).toString('hex')}${path.extname(name).toLowerCase()}`);
+    const name = cleanName(part.filename);
+    const stored = storagePath(name);
     await pipeline(part.file, fs.createWriteStream(stored));
     if (part.file.truncated) {
       fs.rmSync(stored, { force: true });
       throw fail(413, `${name} is larger than the upload limit`);
     }
-    const kind = kindOf(name);
-    let info = { plates: [] as any[], printable: false, thumbnail: null as Buffer | null };
-    if (kind === '3mf') info = await parse3mf(stored).catch(() => info);
-    const id = Number(
-      run('INSERT INTO files (name, kind, size, path, printable, plates, project_id) VALUES (?, ?, ?, ?, ?, ?, ?)', name, kind, fs.statSync(stored).size, stored, info.printable, JSON.stringify(info.plates), projectId).lastInsertRowid,
-    );
-    if (info.thumbnail) {
-      const thumb = path.join(THUMBS_DIR, `${id}.png`);
-      fs.writeFileSync(thumb, info.thumbnail);
-      run('UPDATE files SET thumb = ? WHERE id = ?', thumb, id);
-    }
+    const id = await addFile(stored, name, projectId);
     ids.push(id);
   }
   if (!ids.length) throw fail(400, 'No file received');
@@ -326,10 +321,19 @@ app.post('/api/jobs/manual', async (req: any) => {
 app.put('/api/jobs/:id', async (req: any) => {
   const job = jobRow(req.params.id);
   const b = req.body ?? {};
+  const finished = ['done', 'failed', 'cancelled'].includes(job.status);
   update('jobs', job.status === 'queued' ? ['name', 'printer_id', 'order_id', 'plate', 'position', 'notes'] : ['name', 'order_id', 'notes'], job.id, b);
-  if (Array.isArray(b.filaments) && ['done', 'failed', 'cancelled'].includes(job.status)) setJobFilaments(job.id, b.filaments, 'manual');
+  if (finished) {
+    // Saving a finished print counts as having looked it over; the result can be corrected here too.
+    run('UPDATE jobs SET reviewed = 1, status = ? WHERE id = ?', ['done', 'failed', 'cancelled'].includes(b.status) ? b.status : job.status, job.id);
+    if (Array.isArray(b.filaments)) setJobFilaments(job.id, b.filaments, 'manual');
+  }
+  syncOrder(job.order_id);
+  if (b.order_id !== undefined) syncOrder(b.order_id || null);
   return { ok: true };
 });
+app.get('/api/jobs/:id', async (req: any) => withFilaments(get(`${JOB_SELECT} WHERE j.id = ?`, req.params.id) ?? jobRow(req.params.id)));
+app.post('/api/jobs/:id/reviewed', async (req: any) => (run('UPDATE jobs SET reviewed = 1 WHERE id = ?', jobRow(req.params.id).id), { ok: true }));
 app.post('/api/jobs/reorder', async (req: any) => {
   tx(() => (req.body?.ids ?? []).forEach((id: number, i: number) => run("UPDATE jobs SET position = ? WHERE id = ? AND status = 'queued'", i + 1, id)));
   return { ok: true };
@@ -358,6 +362,7 @@ app.put('/api/jobs/:id/schedule', async (req: any) => {
   if (isNaN(at.getTime()) || at.getTime() < Date.now() + 30_000) throw fail(400, 'Choose a time in the future');
   const printerId = b.printer_id ?? job.printer_id;
   if (!printerId || !get('SELECT 1 FROM printers WHERE id = ?', printerId)) throw fail(400, 'Choose a printer');
+  run('UPDATE printers SET plate_clear = 1 WHERE id = ?', printerId); // confirmed in the dialog
   run('UPDATE jobs SET start_at = ?, scheduled_at = ?, schedule_note = NULL, printer_id = ?, options = ? WHERE id = ?', at.toISOString(), new Date().toISOString(), printerId, JSON.stringify(b.options ?? {}), job.id);
   return { ok: true };
 });
@@ -391,7 +396,7 @@ const ORDER_FIELDS = ['number', 'title', 'customer_id', 'status', 'due_date', 'v
 function saveItems(orderId: number, items: any) {
   if (!Array.isArray(items)) return;
   run('DELETE FROM order_items WHERE order_id = ?', orderId);
-  for (const i of items) if (i.description) run('INSERT INTO order_items (order_id, description, qty, unit_price) VALUES (?, ?, ?, ?)', orderId, i.description, Number(i.qty) || 0, Number(i.unit_price) || 0);
+  for (const i of items) if (i.description) run('INSERT INTO order_items (order_id, description, qty, unit_price, file_id) VALUES (?, ?, ?, ?, ?)', orderId, i.description, Number(i.qty) || 0, Number(i.unit_price) || 0, Number(i.file_id) || null);
 }
 app.get('/api/orders', async () => all(`${ORDER_SELECT} ORDER BY o.id DESC`));
 app.get('/api/orders/:id', async (req: any) => {
@@ -414,6 +419,14 @@ app.put('/api/orders/:id', async (req: any) =>
     return { ok: true };
   }),
 );
+// Queue everything an order still needs, in one step.
+app.post('/api/orders/:id/queue', async (req: any) => {
+  const id = Number(req.params.id);
+  if (!get('SELECT 1 FROM orders WHERE id = ?', id)) throw fail(404, 'Order not found');
+  const added = tx(() => queueOrder(id, queueFile));
+  run("UPDATE orders SET status = 'accepted' WHERE id = ? AND status = 'quote' AND ? > 0", id, added);
+  return { added };
+});
 app.delete('/api/orders/:id', async (req: any) => (run('DELETE FROM orders WHERE id = ?', req.params.id), { ok: true }));
 
 // ---------- Maintenance ----------
@@ -487,6 +500,7 @@ app.get('/api/dashboard', async () => {
     low_parts: all('SELECT * FROM parts WHERE qty <= min_qty AND min_qty > 0 ORDER BY name'),
     maintenance_due: tasks().filter((t) => t.due),
     queued: get("SELECT COUNT(*) n FROM jobs WHERE status = 'queued'").n,
+    to_review: get("SELECT COUNT(*) n FROM jobs WHERE reviewed = 0 AND status IN ('done', 'failed', 'cancelled')").n,
     open_orders: get("SELECT COUNT(*) n FROM orders WHERE status IN ('accepted', 'in_progress')").n,
     recent: all(`${JOB_SELECT} WHERE j.status IN ('done', 'failed', 'cancelled') ORDER BY j.finished_at DESC LIMIT 6`),
   };
@@ -512,15 +526,15 @@ app.get('/api/stats', async () => ({
      GROUP BY name HAVING failed > 0 ORDER BY failed DESC, prints DESC LIMIT 10`),
   reasons: all("SELECT fail_reason reason, COUNT(*) n, MAX(finished_at) last FROM jobs WHERE status = 'failed' AND fail_reason IS NOT NULL GROUP BY fail_reason ORDER BY n DESC, last DESC LIMIT 10"),
 }));
-const SETTING_KEYS = ['auto_spools', 'currency', 'kwh_price', 'vat_rate', 'markup_pct', 'notify_done', 'notify_failed', 'notify_low',
+const SETTING_KEYS = ['app_url', 'inbox_queue', 'auto_spools', 'currency', 'kwh_price', 'vat_rate', 'markup_pct', 'notify_done', 'notify_failed', 'notify_low',
   'notify_ntfy_url', 'notify_discord_url', 'notify_webhook_url', 'notify_email_to', 'smtp_host', 'smtp_port', 'smtp_user', 'smtp_from'];
 // The SMTP password is write-only: the app reports whether one is saved, never the value.
-const publicSettings = () => ({ ...getSettings(), smtp_pass_set: getSetting('secret_smtp_pass') ? 1 : 0 });
+const publicSettings = () => ({ inbox_dir: INBOX_DIR, ...getSettings(), smtp_pass_set: getSetting('secret_smtp_pass') ? 1 : 0 });
 app.get('/api/settings', async () => publicSettings());
 app.put('/api/settings', async (req: any) => {
   const b = req.body ?? {};
-  for (const k of ['notify_ntfy_url', 'notify_discord_url', 'notify_webhook_url']) {
-    if (b[k] && !/^https?:\/\//i.test(String(b[k]).trim())) throw fail(400, 'Notification addresses must start with http:// or https://');
+  for (const k of ['app_url', 'notify_ntfy_url', 'notify_discord_url', 'notify_webhook_url']) {
+    if (b[k] && !/^https?:\/\//i.test(String(b[k]).trim())) throw fail(400, 'Addresses must start with http:// or https://');
   }
   for (const k of SETTING_KEYS) if (b[k] !== undefined) setSetting(k, String(b[k] ?? '').trim());
   if (b.smtp_pass) setSetting('secret_smtp_pass', String(b.smtp_pass));

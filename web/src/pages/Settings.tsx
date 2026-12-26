@@ -31,6 +31,20 @@ export function Settings() {
         </form>
       </section>
       <section className="panel narrow">
+        <h3>Workflow</h3>
+        <form onSubmit={(e) => { e.preventDefault(); attempt(() => put('/settings', { app_url: v.app_url ?? '' }), 'Saved.'); }}>
+          <Fields values={v} onChange={setV} fields={[
+            { key: 'app_url', label: 'Address of this app', full: true, placeholder: 'http://192.168.1.10:8080', hint: 'Used for the “Plate is clear” link in notifications. Your phone must be able to open it.' },
+          ]} />
+          <footer><span className="spacer" /><button className="primary">Save</button></footer>
+        </form>
+        <h4>Inbox folder</h4>
+        <p className="muted">Files saved to <code>{v.inbox_dir}</code> inside the app’s data folder are moved into the Library by themselves. Share that folder on your network and export from the slicer straight into it.</p>
+        <label className="confirm"><input type="checkbox" checked={v.inbox_queue !== '0' && v.inbox_queue !== 0}
+          onChange={(e) => { const inbox_queue = e.target.checked ? '1' : '0'; setV({ ...v, inbox_queue }); attempt(() => put('/settings', { inbox_queue }), 'Saved.'); }} />
+          {' '}Also add sliced files from the inbox to the print queue</label>
+      </section>
+      <section className="panel narrow">
         <h3>Filament</h3>
         <label className="confirm"><input type="checkbox" checked={v.auto_spools !== '0' && v.auto_spools !== 0}
           onChange={(e) => { const auto_spools = e.target.checked ? '1' : '0'; setV({ ...v, auto_spools }); attempt(() => put('/settings', { auto_spools }), 'Saved.'); }} />

@@ -2,20 +2,23 @@ import { useEffect } from 'react';
 import { useData, usePrinterStates, money, grams, dur, dayTime } from '../api';
 import { Status, Swatch, Empty, PageHead } from '../ui';
 import { PrinterCard } from './Printers';
+import { NextUp } from './Flow';
 
 export function Dashboard() {
-  const { data: printers, loaded } = useData<any[]>('/printers', []);
+  const { data: printers, loaded, reload: reloadPrinters } = useData<any[]>('/printers', []);
+  const { data: nexts, reload: reloadNext } = useData<Record<number, any>>('/printers/next', {});
+  const refresh = () => { reloadPrinters(); reloadNext(); };
   const { data: d, reload } = useData<any>('/dashboard', null);
   const states = usePrinterStates();
   // Refresh the summary when a printer changes state (a print started or ended).
   const key = Object.values(states).map((s) => s.gcode_state).join();
-  useEffect(reload, [key, reload]);
+  useEffect(() => { reload(); refresh(); }, [key, reload]);
 
   return (
     <>
       <PageHead title="Dashboard" />
       {loaded && !printers.length && <Empty>No printers yet. <a href="#/printers">Add your first printer</a> to see it here.</Empty>}
-      <div className="grid cards">{printers.map((p) => <PrinterCard key={p.id} printer={p} state={states[p.id]} />)}</div>
+      <div className="grid cards">{printers.map((p) => <div key={p.id} className="stack"><PrinterCard printer={p} state={states[p.id]} /><NextUp printer={p} state={states[p.id]} next={nexts[p.id] ?? null} reload={refresh} /></div>)}</div>
       {d && (
         <>
           <div className="tiles">
@@ -29,8 +32,9 @@ export function Dashboard() {
           <div className="grid two">
             <section className="panel">
               <h3>Needs attention</h3>
-              {!d.low_spools.length && !d.maintenance_due.length && !d.low_parts.length && <p className="muted">Nothing right now.</p>}
+              {!d.low_spools.length && !d.maintenance_due.length && !d.low_parts.length && !d.to_review && <p className="muted">Nothing right now.</p>}
               <ul className="list">
+                {d.to_review > 0 && <li><a href="#/prints/review">{d.to_review} finished print{d.to_review === 1 ? '' : 's'} to check</a><span className="muted">result, filament, order</span></li>}
                 {d.maintenance_due.map((t: any) => <li key={'m' + t.id}><a href="#/maintenance">Maintenance due: {t.name}</a><span className="muted">{t.printer_name}</span></li>)}
                 {d.low_spools.map((s: any) => (
                   <li key={'s' + s.id}><a href="#/filament"><Swatch color={s.color_hex} /> Low filament: {[s.brand, s.material, s.color_name].filter(Boolean).join(' ')}</a><span className="muted">{grams(s.remaining_g)} left</span></li>

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useData, api, post, put, del, attempt, money, day, dur } from '../api';
+import { useData, api, post, put, del, attempt, notify, money, day, dur } from '../api';
 import { Empty, Fields, FormModal, Modal, PageHead, Status, STATUS_LABEL, Tabs } from '../ui';
 import type { Field } from '../ui';
 
@@ -11,6 +11,8 @@ const CUSTOMER_FIELDS: Field[] = [
 
 function OrderModal({ id, customers, onClose, reload }: { id: number | null; customers: any[]; onClose: () => void; reload: () => void }) {
   const { data: settings } = useData<any>('/settings', {});
+  const { data: files } = useData<any[]>('/files', []);
+  const printable = files.filter((f) => f.printable);
   const [v, setV] = useState<any>(null);
   const [items, setItems] = useState<any[]>([{ description: '', qty: 1, unit_price: 0 }]);
   const [jobs, setJobs] = useState<any[]>([]);
@@ -40,6 +42,11 @@ function OrderModal({ id, customers, onClose, reload }: { id: number | null; cus
         {items.map((it, i) => (
           <div className="item-row" key={i}>
             <input value={it.description} onChange={(e) => setItem(i, { description: e.target.value })} placeholder="Description" aria-label="Description" />
+            <select value={it.file_id ?? ''} aria-label="File to print" title="File to print for this item"
+              onChange={(e) => { const f = printable.find((x) => x.id === Number(e.target.value)); setItem(i, { file_id: f?.id ?? null, description: it.description || (f ? f.name.replace(/(\.gcode)?\.3mf$/i, '') : '') }); }}>
+              <option value="">No file</option>
+              {printable.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+            </select>
             <input type="number" step="any" value={it.qty} onChange={(e) => setItem(i, { qty: e.target.value })} aria-label="Quantity" />
             <input type="number" step="any" value={it.unit_price} onChange={(e) => setItem(i, { unit_price: e.target.value })} aria-label="Unit price" />
             <span className="num">{money((Number(it.qty) || 0) * (Number(it.unit_price) || 0))}</span>
@@ -61,9 +68,19 @@ function OrderModal({ id, customers, onClose, reload }: { id: number | null; cus
             <ul className="list">{jobs.map((j) => <li key={j.id}><span className="grow">{j.name} <small className="muted">· {j.printer_name ?? 'no printer'} · {dur(j.duration_s)}</small></span><span>{money(j.total_cost)}</span><Status value={j.status} /></li>)}</ul>
           </>
         )}
-        {id ? <p className="muted">Link prints to this order from the Library (“Add to queue”) or by opening a print under Prints.</p> : null}
+        {id ? <p className="muted">Choose a file on an item and use “Queue the prints” to add everything the order still needs to the queue. The order is marked in progress when a print starts and done when all have succeeded.</p> : null}
         <footer>
           {id && <button type="button" className="danger ghost" onClick={() => confirm('Delete this order?') && attempt(() => del(`/orders/${id}`).then(reload)).then((ok) => ok && onClose())}>Delete</button>}
+          {id && items.some((i) => i.file_id) && (
+            <button type="button" onClick={() => attempt(async () => {
+              await put(`/orders/${id}`, { ...v, items });
+              const r = await post(`/orders/${id}/queue`);
+              notify(r.added ? `${r.added} print${r.added === 1 ? '' : 's'} added to the queue.` : 'Everything this order needs is already queued or printed.');
+              const o = await api(`/orders/${id}`);
+              setV(o); setItems(o.items); setJobs(o.jobs);
+              reload();
+            })}>Queue the prints</button>
+          )}
           <span className="spacer" />
           <button type="button" className="ghost" onClick={onClose}>Cancel</button>
           <button className="primary">Save</button>
@@ -73,11 +90,11 @@ function OrderModal({ id, customers, onClose, reload }: { id: number | null; cus
   );
 }
 
-export function Orders() {
+export function Orders({ id }: { id?: number }) {
   const { data: orders, reload, loaded } = useData<any[]>('/orders', []);
   const { data: customers, reload: reloadCustomers } = useData<any[]>('/customers', []);
   const [tab, setTab] = useState('orders');
-  const [open, setOpen] = useState<number | null | undefined>(undefined);
+  const [open, setOpen] = useState<number | null | undefined>(id || undefined);
   const [customer, setCustomer] = useState<any>(null);
   return (
     <>

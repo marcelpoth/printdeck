@@ -9,6 +9,13 @@ Self-hosted 3D print management for Bambu Lab printers. One Docker container, ma
 - **Costs and orders**: filament, electricity and machine cost per print. Customers, quotes and orders with margin.
 - **Maintenance**: schedules by print hours or days, a maintenance log, and spare parts stock.
 
+- **Plate is clear, start the next one**: when a print ends, the notification links to a page where you confirm the plate is empty; one tap starts the next job that is ready. The dashboard has the same button per printer.
+- **Inbox folder**: files saved to the `inbox` folder inside the data folder (for example `/mnt/tank/apps/printdeck/inbox`) are moved into the Library, and sliced files are queued. Share that folder over SMB in TrueNAS and export from the slicer straight into it.
+- **Prints started from the slicer keep their file**, so they can be printed again from the history.
+- **Check finished prints**: a list of prints whose result, filament use and order you have not confirmed yet.
+- **Orders to queue**: choose a file per order item and queue everything the order needs in one step; the order follows its prints to "in progress" and "done".
+- **Which spool to fetch**: when a queued print lacks filament, the queue says which spool to load and where it is stored.
+- **Search everything** with Ctrl+K, and a phone layout that can be added to the home screen.
 - **Smart queue**: each queued print shows whether it can start now: printer free, right filament loaded, enough left on the spool.
 - **Scheduled starts**: start a queued print by itself at a set time. It is skipped, with a notification, if the printer is busy or offline, the filament is wrong, or another print has run on the printer since you scheduled it.
 - **Print again** from the history, and **failure statistics** per printer, material and file.

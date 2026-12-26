@@ -1,0 +1,76 @@
+import { all, get, run, getSetting } from './db.ts';
+import { readinessOn, startJob } from './queue.ts';
+
+/** The first job in the queue that could start on this printer right now. Scheduled jobs wait for their time. */
+export function nextJobFor(printer: any): { job: any; mapping: number[] } | null {
+  for (const job of all("SELECT * FROM jobs WHERE status = 'queued' AND start_at IS NULL AND (printer_id IS NULL OR printer_id = ?) ORDER BY position, id", printer.id)) {
+    const r = readinessOn(job, printer);
+    if (r.status === 'ready') return { job, mapping: r.mapping };
+    if (r.status === 'busy' || r.status === 'offline') return null;
+  }
+  return null;
+}
+
+/** Records that the build plate was emptied, and optionally starts the next job that is ready. */
+export async function plateCleared(printer: any, startNext: boolean): Promise<{ started: string | null }> {
+  run('UPDATE printers SET plate_clear = 1 WHERE id = ?', printer.id);
+  if (!startNext) return { started: null };
+  const next = nextJobFor(printer);
+  if (!next) return { started: null };
+  await startJob(next.job, printer.id, next.mapping, { bed_levelling: 1 });
+  return { started: next.job.name };
+}
+
+/** Address of the page where a finished print is confirmed and the plate marked clear, if the app's address is known. */
+export function clearLink(printerId: number): string | undefined {
+  const base = (getSetting('app_url') || '').replace(/\/+$/, '');
+  return base ? `${base}/#/clear/${printerId}` : undefined;
+}
+
+/**
+ * Keeps an accepted order's status in step with its prints: in progress once one has started,
+ * done when nothing is waiting or printing and enough prints have succeeded.
+ */
+export function syncOrder(orderId: number | null) {
+  if (!orderId) return;
+  const order = get('SELECT * FROM orders WHERE id = ?', orderId);
+  if (!order || !['accepted', 'in_progress'].includes(order.status)) return;
+  const jobs = all('SELECT status, finished_at FROM jobs WHERE order_id = ? ORDER BY finished_at', orderId);
+  const count = (...s: string[]) => jobs.filter((j) => s.includes(j.status)).length;
+  const waiting = count('queued', 'starting', 'printing');
+  const done = count('done');
+  // What the order asks for: the quantities of its items that have a file, else every print linked to it.
+  const wanted = get('SELECT COALESCE(SUM(qty), 0) n FROM order_items WHERE order_id = ? AND file_id IS NOT NULL', orderId).n || done + waiting;
+  const lastFinished = jobs.filter((j) => j.finished_at).pop();
+  let status = order.status;
+  if (!waiting && done > 0 && done >= wanted && lastFinished?.status === 'done') status = 'done';
+  else if (count('starting', 'printing', 'done', 'failed') > 0) status = 'in_progress';
+  if (status !== order.status) run('UPDATE orders SET status = ? WHERE id = ?', status, orderId);
+}
+
+/** Adds an order's items that have a file to the queue, as many copies as are still missing. */
+export function queueOrder(orderId: number, queue: (fileId: number, extra: any) => number): number {
+  let added = 0;
+  for (const item of all('SELECT * FROM order_items WHERE order_id = ? AND file_id IS NOT NULL', orderId)) {
+    const file = get('SELECT printable FROM files WHERE id = ?', item.file_id);
+    if (!file?.printable) continue;
+    const have = get("SELECT COUNT(*) n FROM jobs WHERE order_id = ? AND file_id = ? AND status NOT IN ('failed', 'cancelled')", orderId, item.file_id).n;
+    for (let i = have; i < Math.round(item.qty); i++, added++) queue(item.file_id, { order_id: orderId });
+  }
+  return added;
+}
+
+/** Finds printers, spools, files, prints and orders by text. */
+export function search(q: string) {
+  const like = `%${q.replace(/[%_]/g, '')}%`;
+  const out: { type: string; title: string; detail: string; href: string }[] = [];
+  const add = (type: string, rows: any[], f: (r: any) => [string, string, string]) => rows.forEach((r) => { const [title, detail, href] = f(r); out.push({ type, title, detail: detail || '', href }); });
+  add('Printer', all('SELECT id, name, model FROM printers WHERE name LIKE ? OR model LIKE ? LIMIT 5', like, like), (r) => [r.name, r.model, `#/printers/${r.id}`]);
+  add('Spool', all("SELECT * FROM spools WHERE archived = 0 AND (COALESCE(brand,'') || ' ' || material || ' ' || COALESCE(name,'') || ' ' || COALESCE(color_name,'') || ' ' || COALESCE(location,'')) LIKE ? ORDER BY id DESC LIMIT 6", like),
+    (r) => [[r.brand, r.name || r.material, r.color_name].filter(Boolean).join(' '), `${Math.round(r.remaining_g)} g left${r.location ? ' · ' + r.location : ''}`, `#/filament/spool/${r.id}`]);
+  add('File', all("SELECT id, name, kind FROM files WHERE name LIKE ? OR tags LIKE ? ORDER BY id DESC LIMIT 6", like, like), (r) => [r.name, r.kind.toUpperCase(), `#/library/${r.id}`]);
+  add('Print', all("SELECT j.id, j.name, j.status, p.name printer FROM jobs j LEFT JOIN printers p ON p.id = j.printer_id WHERE j.name LIKE ? ORDER BY j.id DESC LIMIT 6", like), (r) => [r.name, [r.status, r.printer].filter(Boolean).join(' · '), `#/prints/job/${r.id}`]);
+  add('Order', all("SELECT o.id, o.number, o.title, c.name customer FROM orders o LEFT JOIN customers c ON c.id = o.customer_id WHERE o.title LIKE ? OR o.number LIKE ? OR c.name LIKE ? ORDER BY o.id DESC LIMIT 6", like, like, like),
+    (r) => [`${r.number} ${r.title}`, r.customer, `#/orders/${r.id}`]);
+  return out;
+}

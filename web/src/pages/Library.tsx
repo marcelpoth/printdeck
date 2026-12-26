@@ -1,4 +1,4 @@
-import { lazy, Suspense, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useData, api, post, put, del, attempt, notify, bytes, day, dur, grams } from '../api';
 import { Badge, Empty, Fields, Modal, PageHead, Swatch } from '../ui';
 
@@ -91,7 +91,7 @@ function ProjectsModal({ projects, onClose, reload }: { projects: any[]; onClose
   );
 }
 
-export function Library() {
+export function Library({ id }: { id?: number }) {
   const { data: files, reload, loaded } = useData<any[]>('/files', []);
   const { data: projects, reload: reloadProjects } = useData<any[]>('/projects', []);
   const [open, setOpen] = useState<any>(null);
@@ -102,6 +102,11 @@ export function Library() {
   const [manage, setManage] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const both = () => { reload(); reloadProjects(); };
+  // Opened from search: show that file.
+  useEffect(() => {
+    const f = id ? files.find((x) => x.id === id) : null;
+    if (f) setOpen(f);
+  }, [id, files.length]);
   const shown = files.filter((f) => (!project || String(f.project_id) === project) && `${f.name} ${f.tags} ${f.project_name ?? ''}`.toLowerCase().includes(q.toLowerCase()));
   return (
     <div className={drag ? 'dropping' : ''}
