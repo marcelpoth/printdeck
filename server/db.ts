@@ -111,6 +111,8 @@ function addColumn(table: string, column: string, definition: string) {
 }
 addColumn('jobs', 'thumb', 'TEXT');
 addColumn('jobs', 'plate_info', 'TEXT');
+addColumn('jobs', 'fail_reason', 'TEXT');
+addColumn('jobs', 'end_layer', 'TEXT');
 addColumn('spools', 'buy_url', 'TEXT');
 addColumn('spools', 'no_reorder', 'INTEGER NOT NULL DEFAULT 0');
 

@@ -44,7 +44,7 @@ export function PrinterCard({ printer, state }: { printer: any; state?: PState }
           <div className="row muted"><small>{state!.percent}% · layer {state!.layer}/{state!.total_layers}</small><small>{remaining(state!.remaining_min)}</small></div>
         </>
       ) : (
-        <div className="muted job-name">{!printer.enabled ? 'Connection disabled' : state?.online ? 'Ready' : state?.error || 'Waiting for the printer…'}</div>
+        <div className="muted job-name">{state?.online && state.problems.some((p) => p.severe) ? <span className="bad-text">{state.problems[0].text || `Error ${state.problems[0].code}`}</span> : !printer.enabled ? 'Connection disabled' : state?.online ? 'Ready' : state?.error || 'Waiting for the printer…'}</div>
       )}
       {state?.online && (
         <div className="temps">
@@ -180,7 +180,9 @@ export function PrinterDetail({ id }: { id: number }) {
                 <span>Bed <b>{Math.round(s.bed)}°</b><small> / {Math.round(s.bed_target)}°</small></span>
                 {s.chamber !== null && <span>Chamber <b>{Math.round(s.chamber)}°</b></span>}
               </div>
-              {s.print_error || s.hms ? <div className="notice warn">The printer reports a problem ({s.hms} message{s.hms === 1 ? '' : 's'}{s.print_error ? `, error code ${s.print_error.toString(16).toUpperCase()}` : ''}). Check its screen.</div> : null}
+              {s.problems.map((p) => (
+                <div key={p.code} className={'notice ' + (p.severe ? 'bad' : 'warn')}>{p.text || 'The printer reports a problem. Check its screen.'} <small>({p.code})</small></div>
+              ))}
               <div className="controls">
                 {s.gcode_state === 'PAUSE'
                   ? <button className="primary" onClick={() => cmd('resume')}>Resume</button>

@@ -5,6 +5,8 @@ import { ACTIVE_STATES } from './bambu.ts';
 import type { PrinterConn, PrinterState, Tray } from './bambu.ts';
 import { fetchPrintInfo } from './printinfo.ts';
 import { notify } from './notify.ts';
+import { problemText, wasCancelled } from './errors.ts';
+import type { Problem } from './errors.ts';
 
 const cancelRequested = new Set<number>();
 export const requestCancel = (printerId: number) => cancelRequested.add(printerId);
@@ -77,6 +79,9 @@ function guessMapping(filaments: any[], s: PrinterState): number[] {
   return Array.from(mapping, (m) => m ?? -1);
 }
 
+// Problems reported while a print was running, per printer, so the reason survives if the printer clears it at the end.
+const seenProblems = new Map<number, Problem[]>();
+
 const fetching = new Set<number>();
 /**
  * For a print started outside PrintDeck: reads the slicer's data from the printer in the background,
@@ -138,12 +143,20 @@ function estimateUsage(job: any, s: PrinterState | null, fraction: number) {
 }
 
 export function finalizeJob(job: any, status: string, s: PrinterState | null, note?: string) {
+  // Why it ended early: what the printer reports now, else what it reported during the print.
+  if (status !== 'done') {
+    const problems = s?.problems.length ? s.problems : (seenProblems.get(job.printer_id) ?? []);
+    const reason = problems.filter((p) => p.severe || status === 'failed').map(problemText).join(' · ');
+    if (reason && !note) note = reason;
+    run('UPDATE jobs SET fail_reason = ?, end_layer = ? WHERE id = ?', reason || null, s?.total_layers ? `${s.layer}/${s.total_layers}` : null, job.id);
+  }
+  seenProblems.delete(job.printer_id);
   const started = job.started_at ? Date.parse(job.started_at) : Date.now();
   const duration = Math.max(0, (Date.now() - started) / 1000);
   const fraction = status === 'done' ? 1 : Math.min(1, Math.max(0, (s?.percent ?? job.progress) / 100));
   run(
-    'UPDATE jobs SET status = ?, finished_at = ?, duration_s = ?, progress = ?, notes = COALESCE(?, notes) WHERE id = ?',
-    status, now(), duration, status === 'done' ? 100 : fraction * 100, note ?? null, job.id,
+    'UPDATE jobs SET status = ?, finished_at = ?, duration_s = ?, progress = ? WHERE id = ?',
+    status, now(), duration, status === 'done' ? 100 : fraction * 100, job.id,
   );
   if (job.printer_id) run('UPDATE printers SET print_hours = print_hours + ? WHERE id = ?', duration / 3600, job.printer_id);
   const est = estimateUsage(job, s, fraction);
@@ -173,6 +186,7 @@ export function trackState(conn: PrinterConn) {
   const active = ACTIVE_STATES.includes(s.gcode_state);
   const job = get("SELECT * FROM jobs WHERE printer_id = ? AND status IN ('starting', 'printing') ORDER BY id DESC LIMIT 1", id);
   if (active) {
+    if (s.problems.some((p) => p.severe)) seenProblems.set(id, s.problems);
     if (!job) {
       const r = run(
         "INSERT INTO jobs (name, printer_id, status, source, started_at, ams_snapshot, progress) VALUES (?, ?, 'printing', 'external', ?, ?, ?)",
@@ -188,7 +202,7 @@ export function trackState(conn: PrinterConn) {
       if (job.source === 'external' && !job.plate_info) attachPrintInfo(job.id, conn);
     }
   } else if (job?.status === 'printing') {
-    const cancelled = cancelRequested.delete(id) || s.gcode_state === 'IDLE';
+    const cancelled = cancelRequested.delete(id) || s.gcode_state === 'IDLE' || wasCancelled(conn.raw);
     finalizeJob(job, s.gcode_state === 'FINISH' ? 'done' : cancelled ? 'cancelled' : 'failed', s);
     delete conn.raw.ams_mapping; // belongs to the print that just ended
   }
@@ -199,7 +213,7 @@ export function expireStarting() {
   for (const job of all("SELECT * FROM jobs WHERE status = 'starting'")) {
     if (Date.now() - Date.parse(job.started_at) > START_TIMEOUT_MS) {
       run(
-        "UPDATE jobs SET status = 'failed', finished_at = ?, notes = ? WHERE id = ?",
+        "UPDATE jobs SET status = 'failed', finished_at = ?, fail_reason = ? WHERE id = ?",
         now(), 'The printer did not start this print. Check that LAN mode and Developer Mode are enabled on the printer.', job.id,
       );
     }

@@ -11,6 +11,7 @@ import { printers, ACTIVE_STATES } from './bambu.ts';
 import { cameraFrame, cameraProblem, stopCamera } from './camera.ts';
 import { parse3mf } from './threemf.ts';
 import { notify, channelNames } from './notify.ts';
+import { loadErrorTexts } from './errors.ts';
 import { trackState, expireStarting, finalizeJob, setJobFilaments, recalcCosts, requestCancel } from './jobs.ts';
 
 const PORT = Number(process.env.PORT || 8080);
@@ -536,6 +537,7 @@ if (fs.existsSync(WEB_DIR)) {
 }
 
 run('DELETE FROM sessions WHERE expires < ?', Date.now());
+loadErrorTexts();
 printers.start();
 await app.listen({ port: PORT, host: '0.0.0.0' });
 console.log(`PrintDeck is running on port ${PORT}, data in ${DATA_DIR}`);
