@@ -1,0 +1,14 @@
+# PrintDeck on TrueNAS SCALE: Apps → Discover Apps → ⋮ → Install via YAML, then paste this file.
+# Change the image owner and the dataset path below first.
+services:
+  printdeck:
+    image: ghcr.io/YOUR_GITHUB_USER/printdeck:latest
+    container_name: printdeck
+    restart: unless-stopped
+    ports:
+      - "8080:8080" # web UI: http://<truenas-ip>:8080
+    volumes:
+      - /mnt/tank/apps/printdeck:/data # database, model files and thumbnails
+    environment:
+      TZ: Europe/Stockholm
+      # MAX_UPLOAD_MB: "2048"

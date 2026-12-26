@@ -1,0 +1,59 @@
+import { useEffect } from 'react';
+import { useData, usePrinterStates, money, grams, dur, dayTime } from '../api';
+import { Status, Swatch, Empty, PageHead } from '../ui';
+import { PrinterCard } from './Printers';
+
+export function Dashboard() {
+  const { data: printers, loaded } = useData<any[]>('/printers', []);
+  const { data: d, reload } = useData<any>('/dashboard', null);
+  const states = usePrinterStates();
+  // Refresh the summary when a printer changes state (a print started or ended).
+  const key = Object.values(states).map((s) => s.gcode_state).join();
+  useEffect(reload, [key, reload]);
+
+  return (
+    <>
+      <PageHead title="Dashboard" />
+      {loaded && !printers.length && <Empty>No printers yet. <a href="#/printers">Add your first printer</a> to see it here.</Empty>}
+      <div className="grid cards">{printers.map((p) => <PrinterCard key={p.id} printer={p} state={states[p.id]} />)}</div>
+      {d && (
+        <>
+          <div className="tiles">
+            <div className="tile"><span>Prints this month</span><b>{d.month.prints}</b><small>{d.month.failed} failed</small></div>
+            <div className="tile"><span>Print time</span><b>{Math.round(d.month.hours)} h</b><small>this month</small></div>
+            <div className="tile"><span>Filament used</span><b>{grams(d.month.filament_g)}</b><small>this month</small></div>
+            <div className="tile"><span>Print cost</span><b>{money(d.month.cost)}</b><small>this month</small></div>
+            <a className="tile" href="#/prints"><span>In queue</span><b>{d.queued}</b><small>jobs waiting</small></a>
+            <a className="tile" href="#/orders"><span>Open orders</span><b>{d.open_orders}</b><small>accepted or in progress</small></a>
+          </div>
+          <div className="grid two">
+            <section className="panel">
+              <h3>Needs attention</h3>
+              {!d.low_spools.length && !d.maintenance_due.length && !d.low_parts.length && <p className="muted">Nothing right now.</p>}
+              <ul className="list">
+                {d.maintenance_due.map((t: any) => <li key={'m' + t.id}><a href="#/maintenance">Maintenance due: {t.name}</a><span className="muted">{t.printer_name}</span></li>)}
+                {d.low_spools.map((s: any) => (
+                  <li key={'s' + s.id}><a href="#/filament"><Swatch color={s.color_hex} /> Low filament: {[s.brand, s.material, s.color_name].filter(Boolean).join(' ')}</a><span className="muted">{grams(s.remaining_g)} left</span></li>
+                ))}
+                {d.low_parts.map((p: any) => <li key={'p' + p.id}><a href="#/maintenance">Low stock: {p.name}</a><span className="muted">{p.qty} left</span></li>)}
+              </ul>
+            </section>
+            <section className="panel">
+              <h3>Recent prints</h3>
+              {!d.recent.length && <p className="muted">Finished prints will appear here.</p>}
+              <ul className="list">
+                {d.recent.map((j: any) => (
+                  <li key={j.id}>
+                    <span className="grow"><b>{j.name}</b><br /><small className="muted">{j.printer_name} · {dayTime(j.finished_at)} · {dur(j.duration_s)}</small></span>
+                    <span className="muted">{money(j.total_cost)}</span>
+                    <Status value={j.status} />
+                  </li>
+                ))}
+              </ul>
+            </section>
+          </div>
+        </>
+      )}
+    </>
+  );
+}

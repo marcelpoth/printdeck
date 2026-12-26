@@ -1,0 +1,300 @@
+import { useEffect, useState } from 'react';
+import { useData, usePrinterStates, post, put, del, attempt, money, grams, dur, dayTime, slotName, isActive } from '../api';
+import type { Tray } from '../api';
+import { Bar, Empty, Fields, Modal, PageHead, Status, Swatch, Tabs } from '../ui';
+
+const spoolLabel = (s: any) => `${[s.brand, s.material, s.color_name].filter(Boolean).join(' ')} (${grams(s.remaining_g)})`;
+const trayIndex = (t: Tray) => (t.ams_id === 255 ? 254 : t.ams_id * 4 + t.tray_id);
+
+function colorDistance(a: string, b: string) {
+  const rgb = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) || 0);
+  const [x, y] = [rgb(a), rgb(b)];
+  return Math.abs(x[0] - y[0]) + Math.abs(x[1] - y[1]) + Math.abs(x[2] - y[2]);
+}
+/** Picks the loaded tray that best matches a sliced filament: same material first, then closest colour. */
+function bestTray(f: any, trays: Tray[]) {
+  const loaded = trays.filter((t) => t.type);
+  const same = loaded.filter((t) => t.type.toUpperCase() === String(f.type).toUpperCase());
+  const pool = same.length ? same : loaded;
+  if (!pool.length) return -1;
+  return trayIndex([...pool].sort((a, b) => colorDistance(a.color, f.color) - colorDistance(b.color, f.color))[0]);
+}
+
+function StartModal({ job, onClose, reload }: { job: any; onClose: () => void; reload: () => void }) {
+  const { data: printers } = useData<any[]>('/printers', []);
+  const { data: files } = useData<any[]>('/files', []);
+  const { data: spools } = useData<any[]>('/spools', []);
+  const states = usePrinterStates();
+  const [printerId, setPrinterId] = useState<number | ''>(job.printer_id ?? '');
+  const [mapping, setMapping] = useState<Record<number, number>>({});
+  const [opts, setOpts] = useState<any>({ bed_levelling: 1, flow_cali: 0, vibration_cali: 0, timelapse: 0 });
+  const [clear, setClear] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!printerId && printers.length === 1) setPrinterId(printers[0].id);
+  }, [printers.length]);
+  const s = printerId ? states[printerId] : undefined;
+  const plate = files.find((f) => f.id === job.file_id)?.plates.find((p: any) => p.index === job.plate);
+  const filaments: any[] = plate?.filaments ?? [];
+  const trays: Tray[] = s ? [...s.ams.flatMap((a) => a.trays), ...(s.external ? [s.external] : [])] : [];
+  const trayKey = trays.map((t) => `${trayIndex(t)}${t.type}${t.color}`).join();
+  useEffect(() => {
+    setMapping(Object.fromEntries(filaments.map((f) => [f.id, bestTray(f, trays)])));
+  }, [printerId, trayKey, filaments.length]);
+  const ready = !!s?.online && !isActive(s);
+  const start = async () => {
+    setBusy(true);
+    const maxId = Math.max(0, ...filaments.map((f) => f.id));
+    const ams_mapping = Array.from({ length: maxId }, (_, i) => mapping[i + 1] ?? -1);
+    const ok = await attempt(() => post(`/jobs/${job.id}/start`, { printer_id: printerId, ams_mapping, options: opts }), 'Sent to the printer.');
+    setBusy(false);
+    if (ok) {
+      reload();
+      onClose();
+    }
+  };
+  return (
+    <Modal title={`Start “${job.name}”`} onClose={onClose}>
+      <div className="fields">
+        <label className="full"><span>Printer</span>
+          <select value={printerId} onChange={(e) => setPrinterId(e.target.value ? Number(e.target.value) : '')}>
+            <option value="">Choose a printer</option>
+            {printers.map((p) => <option key={p.id} value={p.id}>{p.name}{states[p.id]?.online ? (isActive(states[p.id]) ? ' (busy)' : '') : ' (offline)'}</option>)}
+          </select>
+        </label>
+      </div>
+      {printerId && !ready && <div className="notice warn">{s?.online ? 'This printer is busy.' : 'This printer is offline.'}</div>}
+      {plate && <p className="muted">Plate {plate.index} · about {dur(plate.prediction_s)} · {grams(plate.weight_g)} of filament</p>}
+      {filaments.length > 0 && printerId && (
+        <>
+          <h4>Filament</h4>
+          {filaments.map((f) => {
+            const chosen = trays.find((t) => trayIndex(t) === mapping[f.id]);
+            const spool = chosen && spools.find((x) => x.printer_id === printerId && x.ams_id === chosen.ams_id && x.tray_id === chosen.tray_id);
+            return (
+              <div className="map-row" key={f.id}>
+                <span><Swatch color={f.color} /> {f.type} · {grams(f.used_g)}</span>
+                <span>→</span>
+                <select value={mapping[f.id] ?? -1} onChange={(e) => setMapping({ ...mapping, [f.id]: Number(e.target.value) })} aria-label={`Slot for filament ${f.id}`}>
+                  <option value={-1}>Choose a slot</option>
+                  {trays.filter((t) => t.type).map((t) => <option key={trayIndex(t)} value={trayIndex(t)}>{slotName(t.ams_id, t.tray_id)}: {t.name || t.type}</option>)}
+                </select>
+                <small className={spool && spool.remaining_g < f.used_g ? 'bad-text' : 'muted'}>
+                  {!chosen ? '' : !spool ? 'No spool linked to this slot: usage will not be deducted.' : spool.remaining_g < f.used_g ? `Only ${grams(spool.remaining_g)} left on this spool.` : `${grams(spool.remaining_g)} on the spool`}
+                </small>
+              </div>
+            );
+          })}
+        </>
+      )}
+      <h4>Options</h4>
+      <Fields values={opts} onChange={setOpts} fields={[
+        { key: 'bed_levelling', label: 'Bed levelling', type: 'checkbox' },
+        { key: 'flow_cali', label: 'Flow calibration', type: 'checkbox' },
+        { key: 'vibration_cali', label: 'Vibration calibration', type: 'checkbox' },
+        { key: 'timelapse', label: 'Record timelapse', type: 'checkbox' },
+      ]} />
+      <label className="confirm"><input type="checkbox" checked={clear} onChange={(e) => setClear(e.target.checked)} /> The build plate is clear and the printer is ready.</label>
+      <footer>
+        <span className="spacer" />
+        <button className="ghost" onClick={onClose}>Cancel</button>
+        <button className="primary" disabled={!ready || !clear || busy || filaments.some((f) => (mapping[f.id] ?? -1) < 0)} onClick={start}>{busy ? 'Uploading…' : 'Start print'}</button>
+      </footer>
+    </Modal>
+  );
+}
+
+function UsageRows({ rows, setRows, spools }: { rows: any[]; setRows: (r: any[]) => void; spools: any[] }) {
+  const set = (i: number, patch: any) => setRows(rows.map((r, n) => (n === i ? { ...r, ...patch } : r)));
+  return (
+    <>
+      <h4>Filament used</h4>
+      {rows.map((r, i) => (
+        <div className="map-row usage" key={i}>
+          <select value={r.spool_id ?? ''} onChange={(e) => set(i, { spool_id: e.target.value ? Number(e.target.value) : null })} aria-label="Spool">
+            <option value="">{r.label && !r.spool_id ? r.label : 'No spool'}</option>
+            {spools.filter((s) => !s.archived || s.id === r.spool_id).map((s) => <option key={s.id} value={s.id}>{spoolLabel(s)}</option>)}
+          </select>
+          <input type="number" step="any" min="0" value={r.grams} onChange={(e) => set(i, { grams: e.target.value })} aria-label="Grams" />
+          <span>g</span>
+          <button type="button" className="icon" onClick={() => setRows(rows.filter((_, n) => n !== i))} aria-label="Remove">✕</button>
+        </div>
+      ))}
+      <button type="button" className="ghost small" onClick={() => setRows([...rows, { spool_id: null, grams: 0 }])}>+ Add filament</button>
+    </>
+  );
+}
+
+function JobModal({ job, onClose, reload }: { job: any; onClose: () => void; reload: () => void }) {
+  const { data: spools } = useData<any[]>('/spools', []);
+  const { data: orders } = useData<any[]>('/orders', []);
+  const { data: printers } = useData<any[]>('/printers', []);
+  const manual = !job.id;
+  const finished = ['done', 'failed', 'cancelled'].includes(job.status);
+  const [v, setV] = useState<any>(job);
+  const [rows, setRows] = useState<any[]>(job.filaments ?? []);
+  const orderOpts = orders.map((o) => ({ value: o.id, label: `${o.number} ${o.title}` }));
+  const save = () =>
+    attempt(() => (manual ? post('/jobs/manual', { ...v, filaments: rows }) : put(`/jobs/${job.id}`, { ...v, ...(finished ? { filaments: rows } : {}) })).then(reload)).then((ok) => ok && onClose());
+  return (
+    <Modal title={manual ? 'Log a print' : job.name} onClose={onClose}>
+      {!manual && finished && (
+        <dl className="facts">
+          <dt>Printer</dt><dd>{job.printer_name ?? '–'}</dd>
+          <dt>Finished</dt><dd>{dayTime(job.finished_at)} · {dur(job.duration_s)}</dd>
+          <dt>Cost</dt><dd>{money(job.total_cost)} <small className="muted">(filament {money(job.filament_cost)}, electricity {money(job.energy_cost)}, machine {money(job.machine_cost)})</small></dd>
+          <dt>Usage from</dt><dd>{{ slicer: 'Slicer estimate', ams: 'AMS reading', manual: 'Entered by hand' }[job.usage_source as string] ?? 'Not recorded: add it below'}</dd>
+        </dl>
+      )}
+      <form onSubmit={(e) => { e.preventDefault(); save(); }}>
+        <Fields values={v} onChange={setV} fields={[
+          { key: 'name', label: 'Name', required: true, full: true },
+          ...(manual ? [
+            { key: 'printer_id', label: 'Printer', type: 'select' as const, options: printers.map((p) => ({ value: p.id, label: p.name })) },
+            { key: 'status', label: 'Result', type: 'select' as const, required: true, options: [{ value: 'done', label: 'Done' }, { value: 'failed', label: 'Failed' }, { value: 'cancelled', label: 'Cancelled' }] },
+            { key: 'duration_min', label: 'Duration (minutes)', type: 'number' as const },
+            { key: 'finished_at', label: 'Date', type: 'date' as const },
+          ] : []),
+          { key: 'order_id', label: 'Order', type: 'select', options: orderOpts },
+          { key: 'notes', label: 'Notes', type: 'textarea' },
+        ]} />
+        {(manual || finished) && <UsageRows rows={rows} setRows={setRows} spools={spools} />}
+        <footer>
+          {!manual && job.status !== 'printing' && <button type="button" className="danger ghost" onClick={() => confirm('Delete this record? Filament it used is returned to the spools.') && attempt(() => del(`/jobs/${job.id}`).then(reload)).then((ok) => ok && onClose())}>Delete</button>}
+          <span className="spacer" />
+          <button type="button" className="ghost" onClick={onClose}>Cancel</button>
+          <button className="primary">Save</button>
+        </footer>
+      </form>
+    </Modal>
+  );
+}
+
+function Queue() {
+  const { data: jobs, reload, loaded } = useData<any[]>('/jobs', []);
+  const states = usePrinterStates();
+  const [start, setStart] = useState<any>(null);
+  const [edit, setEdit] = useState<any>(null);
+  const key = Object.values(states).map((s) => s.gcode_state).join();
+  useEffect(reload, [key, reload]);
+  const running = jobs.filter((j) => j.status !== 'queued');
+  const queued = jobs.filter((j) => j.status === 'queued');
+  const move = (i: number, d: number) => {
+    const ids = queued.map((j) => j.id);
+    [ids[i], ids[i + d]] = [ids[i + d], ids[i]];
+    attempt(() => post('/jobs/reorder', { ids }).then(reload));
+  };
+  return (
+    <>
+      {running.length > 0 && <h3>Printing now</h3>}
+      {running.map((j) => {
+        const s = states[j.printer_id];
+        return (
+          <div className="card job" key={j.id}>
+            {j.has_thumb ? <img src={`/api/files/${j.file_id}/thumb`} alt="" /> : <div className="thumb-blank" />}
+            <div className="grow">
+              <div className="row"><b>{j.name}</b><Status value={j.status} /></div>
+              <small className="muted"><a href={`#/printers/${j.printer_id}`}>{j.printer_name}</a>{j.source === 'external' ? ' · started outside PrintDeck' : ''}{j.order_number ? ` · order ${j.order_number}` : ''}</small>
+              <Bar value={s && isActive(s) ? s.percent : j.progress} />
+            </div>
+            {(!s?.online || !isActive(s)) && j.status === 'printing' && (
+              <button className="ghost small" title="Use this if the app missed the end of the print" onClick={() => attempt(() => post(`/jobs/${j.id}/finish`, { status: 'done' }).then(reload))}>Mark as done</button>
+            )}
+          </div>
+        );
+      })}
+      <h3>Queue</h3>
+      {loaded && !queued.length && <Empty>The queue is empty. Upload a sliced <code>.3mf</code> in the <a href="#/library">Library</a> and choose “Add to queue”.</Empty>}
+      {queued.map((j, i) => (
+        <div className="card job" key={j.id}>
+          {j.has_thumb ? <img src={`/api/files/${j.file_id}/thumb`} alt="" /> : <div className="thumb-blank" />}
+          <div className="grow">
+            <b>{j.name}</b><br />
+            <small className="muted">{j.printer_name ?? 'Any printer'} · plate {j.plate}{j.order_number ? ` · order ${j.order_number}` : ''}</small>
+          </div>
+          <button className="icon" disabled={i === 0} onClick={() => move(i, -1)} aria-label="Move up">↑</button>
+          <button className="icon" disabled={i === queued.length - 1} onClick={() => move(i, 1)} aria-label="Move down">↓</button>
+          <button className="ghost" onClick={() => setEdit(j)}>Edit</button>
+          <button className="primary" onClick={() => setStart(j)}>Start…</button>
+        </div>
+      ))}
+      {start && <StartModal job={start} onClose={() => setStart(null)} reload={reload} />}
+      {edit && <JobModal job={edit} onClose={() => setEdit(null)} reload={reload} />}
+    </>
+  );
+}
+
+function History() {
+  const { data: jobs, reload, loaded } = useData<any[]>('/jobs?view=history', []);
+  const [edit, setEdit] = useState<any>(null);
+  return (
+    <>
+      <div className="row"><span className="muted">{jobs.length} prints</span><button onClick={() => setEdit({ status: 'done', duration_min: 60, filaments: [] })}>Log a print by hand</button></div>
+      {loaded && !jobs.length && <Empty>No finished prints yet. Prints are recorded automatically while PrintDeck is connected to a printer, however they were started.</Empty>}
+      {jobs.length > 0 && (
+        <div className="table-wrap">
+          <table>
+            <thead><tr><th>Print</th><th>Printer</th><th>Finished</th><th className="num">Duration</th><th className="num">Filament</th><th className="num">Cost</th><th>Result</th></tr></thead>
+            <tbody>
+              {jobs.map((j) => (
+                <tr key={j.id} className="click" onClick={() => setEdit(j)}>
+                  <td><b>{j.name}</b>{j.order_number && <small className="muted"> · {j.order_number}</small>}</td>
+                  <td>{j.printer_name}</td>
+                  <td>{dayTime(j.finished_at)}</td>
+                  <td className="num">{dur(j.duration_s)}</td>
+                  <td className="num">{j.usage_source ? grams(j.filament_g) : <span className="muted">add</span>}</td>
+                  <td className="num">{money(j.total_cost)}</td>
+                  <td><Status value={j.status} /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {edit && <JobModal job={edit} onClose={() => setEdit(null)} reload={reload} />}
+    </>
+  );
+}
+
+function Stats() {
+  const { data, loaded } = useData<any>('/stats', { months: [], printers: [] });
+  const max = Math.max(1, ...data.months.map((m: any) => m.cost));
+  if (loaded && !data.months.length) return <Empty>Statistics appear after the first finished print.</Empty>;
+  return (
+    <>
+      <h3>By month</h3>
+      <div className="table-wrap">
+        <table>
+          <thead><tr><th>Month</th><th className="num">Prints</th><th className="num">Failed or cancelled</th><th className="num">Hours</th><th className="num">Filament</th><th className="num">Filament cost</th><th className="num">Electricity</th><th className="num">Machine</th><th className="num">Total</th><th style={{ width: 140 }} /></tr></thead>
+          <tbody>
+            {data.months.map((m: any) => (
+              <tr key={m.month}>
+                <td><b>{m.month}</b></td><td className="num">{m.prints}</td><td className="num">{m.not_done}</td><td className="num">{m.hours.toFixed(1)}</td>
+                <td className="num">{grams(m.filament_g)}</td><td className="num">{money(m.filament_cost)}</td><td className="num">{money(m.energy_cost)}</td>
+                <td className="num">{money(m.machine_cost)}</td><td className="num"><b>{money(m.cost)}</b></td><td><Bar value={(m.cost / max) * 100} /></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <h3>By printer</h3>
+      <div className="table-wrap">
+        <table>
+          <thead><tr><th>Printer</th><th className="num">Prints</th><th className="num">Hours</th><th className="num">Filament</th><th className="num">Total cost</th></tr></thead>
+          <tbody>{data.printers.map((p: any) => <tr key={p.id}><td><b>{p.name}</b></td><td className="num">{p.prints}</td><td className="num">{p.hours.toFixed(1)}</td><td className="num">{grams(p.filament_g)}</td><td className="num">{money(p.cost)}</td></tr>)}</tbody>
+        </table>
+      </div>
+    </>
+  );
+}
+
+export function Prints() {
+  const [tab, setTab] = useState('queue');
+  return (
+    <>
+      <PageHead title="Prints" />
+      <Tabs value={tab} onChange={setTab} tabs={[['queue', 'Queue'], ['history', 'History'], ['stats', 'Costs and statistics']]} />
+      {tab === 'queue' ? <Queue /> : tab === 'history' ? <History /> : <Stats />}
+    </>
+  );
+}

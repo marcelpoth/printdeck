@@ -1,0 +1,137 @@
+import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const DATA_DIR = path.resolve(process.env.DATA_DIR || './data');
+export const FILES_DIR = path.join(DATA_DIR, 'files');
+export const THUMBS_DIR = path.join(DATA_DIR, 'thumbs');
+for (const d of [DATA_DIR, FILES_DIR, THUMBS_DIR]) fs.mkdirSync(d, { recursive: true });
+
+export const db = new DatabaseSync(path.join(DATA_DIR, 'printdeck.db'));
+db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+
+CREATE TABLE IF NOT EXISTS printers (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, model TEXT NOT NULL DEFAULT 'P1S',
+  ip TEXT NOT NULL, serial TEXT NOT NULL, access_code TEXT NOT NULL,
+  camera TEXT NOT NULL DEFAULT 'auto', enabled INTEGER NOT NULL DEFAULT 1,
+  power_watts REAL NOT NULL DEFAULT 120, hourly_rate REAL NOT NULL DEFAULT 0,
+  print_hours REAL NOT NULL DEFAULT 0, notes TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS spools (
+  id INTEGER PRIMARY KEY, brand TEXT, material TEXT NOT NULL DEFAULT 'PLA', name TEXT,
+  color_name TEXT, color_hex TEXT DEFAULT '#888888',
+  initial_g REAL NOT NULL DEFAULT 1000, remaining_g REAL NOT NULL DEFAULT 1000,
+  price REAL NOT NULL DEFAULT 0, low_g REAL NOT NULL DEFAULT 150,
+  location TEXT, purchased_at TEXT, notes TEXT, archived INTEGER NOT NULL DEFAULT 0,
+  printer_id INTEGER REFERENCES printers(id) ON DELETE SET NULL, ams_id INTEGER, tray_id INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS projects (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, description TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS files (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, size INTEGER NOT NULL,
+  path TEXT NOT NULL, thumb TEXT, tags TEXT NOT NULL DEFAULT '',
+  project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+  printable INTEGER NOT NULL DEFAULT 0, plates TEXT NOT NULL DEFAULT '[]', notes TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS customers (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT, phone TEXT, address TEXT, notes TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS orders (
+  id INTEGER PRIMARY KEY, number TEXT, title TEXT NOT NULL,
+  customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
+  status TEXT NOT NULL DEFAULT 'quote', due_date TEXT, vat_rate REAL NOT NULL DEFAULT 25,
+  notes TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS order_items (
+  id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  description TEXT NOT NULL, qty REAL NOT NULL DEFAULT 1, unit_price REAL NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS jobs (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL,
+  printer_id INTEGER REFERENCES printers(id) ON DELETE SET NULL,
+  file_id INTEGER REFERENCES files(id) ON DELETE SET NULL,
+  order_id INTEGER REFERENCES orders(id) ON DELETE SET NULL,
+  status TEXT NOT NULL DEFAULT 'queued', source TEXT NOT NULL DEFAULT 'app',
+  position INTEGER NOT NULL DEFAULT 0, plate INTEGER NOT NULL DEFAULT 1,
+  ams_mapping TEXT, options TEXT, ams_snapshot TEXT, progress REAL NOT NULL DEFAULT 0,
+  queued_at TEXT NOT NULL DEFAULT (datetime('now')), started_at TEXT, finished_at TEXT,
+  duration_s REAL NOT NULL DEFAULT 0, filament_g REAL NOT NULL DEFAULT 0,
+  filament_cost REAL NOT NULL DEFAULT 0, energy_cost REAL NOT NULL DEFAULT 0,
+  machine_cost REAL NOT NULL DEFAULT 0, total_cost REAL NOT NULL DEFAULT 0,
+  usage_source TEXT, notes TEXT
+);
+CREATE TABLE IF NOT EXISTS job_filaments (
+  id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+  spool_id INTEGER REFERENCES spools(id) ON DELETE SET NULL,
+  label TEXT, grams REAL NOT NULL DEFAULT 0, cost REAL NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS parts (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, category TEXT, qty REAL NOT NULL DEFAULT 0,
+  min_qty REAL NOT NULL DEFAULT 0, price REAL NOT NULL DEFAULT 0, location TEXT,
+  compatible TEXT, notes TEXT
+);
+
+CREATE TABLE IF NOT EXISTS maintenance_tasks (
+  id INTEGER PRIMARY KEY, printer_id INTEGER NOT NULL REFERENCES printers(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, interval_hours REAL, interval_days REAL,
+  last_done_at TEXT, last_done_hours REAL NOT NULL DEFAULT 0, notes TEXT
+);
+CREATE TABLE IF NOT EXISTS maintenance_log (
+  id INTEGER PRIMARY KEY, printer_id INTEGER REFERENCES printers(id) ON DELETE CASCADE,
+  task_id INTEGER REFERENCES maintenance_tasks(id) ON DELETE SET NULL,
+  title TEXT NOT NULL, done_at TEXT NOT NULL DEFAULT (datetime('now')),
+  print_hours REAL NOT NULL DEFAULT 0, cost REAL NOT NULL DEFAULT 0,
+  part_id INTEGER REFERENCES parts(id) ON DELETE SET NULL, part_qty REAL, notes TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
+CREATE INDEX IF NOT EXISTS idx_jobs_printer ON jobs(printer_id);
+`);
+
+const clean = (p: any[]) => p.map((v) => (v === undefined ? null : typeof v === 'boolean' ? (v ? 1 : 0) : v));
+export const all = (sql: string, ...p: any[]): any[] => db.prepare(sql).all(...clean(p)) as any[];
+export const get = (sql: string, ...p: any[]): any => db.prepare(sql).get(...clean(p));
+export const run = (sql: string, ...p: any[]) => db.prepare(sql).run(...clean(p));
+
+export function tx<T>(fn: () => T): T {
+  db.exec('BEGIN');
+  try {
+    const r = fn();
+    db.exec('COMMIT');
+    return r;
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+}
+
+const DEFAULTS: Record<string, string> = {
+  currency: 'SEK',
+  kwh_price: '1.50',
+  vat_rate: '25',
+  markup_pct: '50',
+};
+export function getSettings(): Record<string, string> {
+  const out = { ...DEFAULTS };
+  for (const r of all("SELECT key, value FROM settings WHERE key NOT LIKE 'secret_%'")) out[r.key] = r.value;
+  return out;
+}
+export const getSetting = (k: string): string | undefined => get('SELECT value FROM settings WHERE key = ?', k)?.value ?? DEFAULTS[k];
+export const setSetting = (k: string, v: string) =>
+  run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', k, v);

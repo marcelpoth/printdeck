@@ -1,0 +1,510 @@
+import Fastify from 'fastify';
+import cookie from '@fastify/cookie';
+import multipart from '@fastify/multipart';
+import fastifyStatic from '@fastify/static';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { all, get, run, tx, db, getSettings, getSetting, setSetting, DATA_DIR, FILES_DIR, THUMBS_DIR } from './db.ts';
+import { printers, ACTIVE_STATES } from './bambu.ts';
+import { cameraFrame, stopCamera } from './camera.ts';
+import { parse3mf } from './threemf.ts';
+import { trackState, expireStarting, finalizeJob, setJobFilaments, recalcCosts, requestCancel } from './jobs.ts';
+
+const PORT = Number(process.env.PORT || 8080);
+const MAX_UPLOAD = Number(process.env.MAX_UPLOAD_MB || 2048) * 1024 * 1024;
+const WEB_DIR = path.resolve(import.meta.dirname, '../web/dist');
+const SESSION_DAYS = 30;
+
+const app = Fastify({ logger: { level: process.env.LOG_LEVEL || 'warn' }, bodyLimit: 5 * 1024 * 1024 });
+await app.register(cookie);
+await app.register(multipart, { limits: { fileSize: MAX_UPLOAD, files: 20 } });
+
+const fail = (code: number, message: string) => Object.assign(new Error(message), { statusCode: code });
+app.setErrorHandler((err: any, _req, reply) => {
+  const sqlite = err.code === 'ERR_SQLITE_ERROR';
+  const code = err.statusCode || (sqlite ? 400 : 500);
+  if (code >= 500) app.log.error(err);
+  const missing = /NOT NULL constraint failed: \w+\.(\w+)/.exec(err.message ?? '')?.[1];
+  reply.code(code).send({ error: missing ? `Please fill in "${missing.replace(/_/g, ' ')}"` : sqlite ? 'Invalid data: ' + err.message : err.message });
+});
+
+// ---------- Auth ----------
+const hashPassword = (pw: string, salt = randomBytes(16).toString('hex')) => `${salt}:${scryptSync(pw, salt, 64).toString('hex')}`;
+function checkPassword(pw: string) {
+  const stored = getSetting('secret_password');
+  if (!stored) return false;
+  const [salt, hash] = stored.split(':');
+  return timingSafeEqual(Buffer.from(hash, 'hex'), scryptSync(pw, salt, 64));
+}
+if (!getSetting('secret_password') && process.env.ADMIN_PASSWORD) setSetting('secret_password', hashPassword(process.env.ADMIN_PASSWORD));
+
+function newSession(reply: any) {
+  const token = randomBytes(32).toString('hex');
+  run('INSERT INTO sessions (token, expires) VALUES (?, ?)', token, Date.now() + SESSION_DAYS * 86400_000);
+  reply.setCookie('pd_session', token, { path: '/', httpOnly: true, sameSite: 'lax', maxAge: SESSION_DAYS * 86400 });
+}
+const isAuthed = (req: any) => {
+  const t = req.cookies?.pd_session;
+  return !!t && !!get('SELECT 1 FROM sessions WHERE token = ? AND expires > ?', t, Date.now());
+};
+let loginFails: number[] = [];
+
+app.addHook('preHandler', async (req) => {
+  if (!req.url.startsWith('/api/') || req.url.startsWith('/api/auth/')) return;
+  if (!isAuthed(req)) throw fail(401, 'Not signed in');
+});
+
+app.get('/api/auth/status', async (req) => ({ setup: !!getSetting('secret_password'), authed: isAuthed(req) }));
+app.post('/api/auth/setup', async (req: any, reply) => {
+  if (getSetting('secret_password')) throw fail(400, 'A password is already set');
+  if (String(req.body?.password || '').length < 8) throw fail(400, 'Use at least 8 characters');
+  setSetting('secret_password', hashPassword(req.body.password));
+  newSession(reply);
+  return { ok: true };
+});
+app.post('/api/auth/login', async (req: any, reply) => {
+  loginFails = loginFails.filter((t) => Date.now() - t < 5 * 60_000);
+  if (loginFails.length >= 8) throw fail(429, 'Too many attempts. Try again in a few minutes.');
+  if (!checkPassword(String(req.body?.password || ''))) {
+    loginFails.push(Date.now());
+    throw fail(401, 'Wrong password');
+  }
+  newSession(reply);
+  return { ok: true };
+});
+app.post('/api/auth/logout', async (req: any, reply) => {
+  run('DELETE FROM sessions WHERE token = ?', req.cookies?.pd_session ?? '');
+  reply.clearCookie('pd_session', { path: '/' });
+  return { ok: true };
+});
+app.post('/api/password', async (req: any) => {
+  if (!checkPassword(String(req.body?.current || ''))) throw fail(400, 'Current password is wrong');
+  if (String(req.body?.password || '').length < 8) throw fail(400, 'Use at least 8 characters');
+  setSetting('secret_password', hashPassword(req.body.password));
+  run('DELETE FROM sessions WHERE token != ?', req.cookies.pd_session);
+  return { ok: true };
+});
+
+// ---------- Generic CRUD ----------
+const pick = (body: any, fields: string[]) => fields.filter((f) => body && body[f] !== undefined);
+function insert(table: string, fields: string[], body: any): number {
+  const f = pick(body, fields);
+  const r = f.length
+    ? run(`INSERT INTO ${table} (${f.join(', ')}) VALUES (${f.map(() => '?').join(', ')})`, ...f.map((k) => (body[k] === '' ? null : body[k])))
+    : run(`INSERT INTO ${table} DEFAULT VALUES`);
+  return Number(r.lastInsertRowid);
+}
+function update(table: string, fields: string[], id: any, body: any) {
+  const f = pick(body, fields);
+  if (f.length) run(`UPDATE ${table} SET ${f.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, ...f.map((k) => (body[k] === '' ? null : body[k])), id);
+  if (!get(`SELECT 1 FROM ${table} WHERE id = ?`, id)) throw fail(404, 'Not found');
+}
+function crud(name: string, table: string, fields: string[], listSql?: string) {
+  app.get(`/api/${name}`, async () => all(listSql ?? `SELECT * FROM ${table} ORDER BY id DESC`));
+  app.post(`/api/${name}`, async (req: any) => ({ id: insert(table, fields, req.body) }));
+  app.put(`/api/${name}/:id`, async (req: any) => (update(table, fields, req.params.id, req.body), { ok: true }));
+  app.delete(`/api/${name}/:id`, async (req: any) => (run(`DELETE FROM ${table} WHERE id = ?`, req.params.id), { ok: true }));
+}
+
+crud('projects', 'projects', ['name', 'description'], 'SELECT p.*, (SELECT COUNT(*) FROM files f WHERE f.project_id = p.id) file_count FROM projects p ORDER BY p.name');
+crud('customers', 'customers', ['name', 'email', 'phone', 'address', 'notes'], 'SELECT * FROM customers ORDER BY name');
+crud('parts', 'parts', ['name', 'category', 'qty', 'min_qty', 'price', 'location', 'compatible', 'notes'], 'SELECT * FROM parts ORDER BY category, name');
+
+// ---------- Printers ----------
+const PRINTER_FIELDS = ['name', 'model', 'ip', 'serial', 'access_code', 'camera', 'enabled', 'power_watts', 'hourly_rate', 'print_hours', 'notes'];
+const publicPrinter = (p: any) => ({ ...p, access_code: undefined });
+const printerRow = (id: any) => get('SELECT * FROM printers WHERE id = ?', id) ?? (() => { throw fail(404, 'Printer not found'); })();
+
+app.get('/api/printers', async () => all('SELECT * FROM printers ORDER BY name').map(publicPrinter));
+app.get('/api/printers/state', async () => printers.states());
+app.post('/api/printers', async (req: any) => {
+  for (const f of ['name', 'ip', 'serial', 'access_code']) if (!req.body?.[f]) throw fail(400, `Missing ${f.replace('_', ' ')}`);
+  const id = insert('printers', PRINTER_FIELDS, req.body);
+  printers.sync(printerRow(id));
+  return { id };
+});
+app.put('/api/printers/:id', async (req: any) => {
+  const body = { ...req.body };
+  if (!body.access_code) delete body.access_code; // blank means "keep the current code"
+  update('printers', PRINTER_FIELDS, req.params.id, body);
+  if (['ip', 'serial', 'access_code', 'enabled', 'model', 'camera'].some((f) => body[f] !== undefined)) {
+    stopCamera(Number(req.params.id));
+    printers.sync(printerRow(req.params.id));
+  } else printers.get(req.params.id).row = printerRow(req.params.id);
+  return { ok: true };
+});
+app.delete('/api/printers/:id', async (req: any) => {
+  stopCamera(Number(req.params.id));
+  printers.remove(Number(req.params.id));
+  run('DELETE FROM printers WHERE id = ?', req.params.id);
+  return { ok: true };
+});
+app.post('/api/printers/:id/command', async (req: any) => {
+  const conn = printers.get(req.params.id);
+  try {
+    conn.command(req.body?.action, req.body?.value);
+  } catch (e: any) {
+    throw fail(400, e.message);
+  }
+  if (req.body?.action === 'stop') requestCancel(conn.row.id);
+  return { ok: true };
+});
+app.get('/api/printers/:id/camera.jpg', async (req: any, reply) => {
+  const frame = cameraFrame(printerRow(req.params.id));
+  if (!frame) return reply.code(503).send({ error: 'No camera image yet' });
+  return reply.header('Content-Type', 'image/jpeg').header('Cache-Control', 'no-store').send(frame);
+});
+
+// Live updates (server-sent events), at most one update per printer per second.
+const listeners = new Set<(data: string) => void>();
+const dirty = new Set<number>();
+printers.on('state', (conn) => {
+  try {
+    trackState(conn);
+  } catch (e) {
+    app.log.error(e);
+  }
+  dirty.add(conn.row.id);
+});
+setInterval(() => {
+  if (!dirty.size || !listeners.size) return dirty.clear();
+  const states = printers.states().filter((s) => dirty.has(s.id));
+  dirty.clear();
+  for (const send of listeners) send(JSON.stringify(states));
+}, 1000);
+setInterval(expireStarting, 30_000);
+
+app.get('/api/events', (req, reply) => {
+  reply.hijack();
+  reply.raw.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+  const send = (data: string) => reply.raw.write(`data: ${data}\n\n`);
+  send(JSON.stringify(printers.states()));
+  listeners.add(send);
+  const ping = setInterval(() => reply.raw.write(': ping\n\n'), 25_000);
+  req.raw.on('close', () => {
+    listeners.delete(send);
+    clearInterval(ping);
+  });
+});
+
+// ---------- Filament ----------
+const SPOOL_FIELDS = ['brand', 'material', 'name', 'color_name', 'color_hex', 'initial_g', 'remaining_g', 'price', 'low_g', 'location', 'purchased_at', 'notes', 'archived'];
+crud('spools', 'spools', SPOOL_FIELDS, 'SELECT s.*, p.name printer_name FROM spools s LEFT JOIN printers p ON p.id = s.printer_id ORDER BY s.archived, s.material, s.brand, s.color_name');
+app.post('/api/spools/:id/assign', async (req: any) => {
+  const { printer_id = null, ams_id = null, tray_id = null } = req.body ?? {};
+  tx(() => {
+    if (printer_id != null) run('UPDATE spools SET printer_id = NULL, ams_id = NULL, tray_id = NULL WHERE printer_id = ? AND ams_id = ? AND tray_id = ?', printer_id, ams_id, tray_id);
+    run('UPDATE spools SET printer_id = ?, ams_id = ?, tray_id = ? WHERE id = ?', printer_id, printer_id == null ? null : ams_id, printer_id == null ? null : tray_id, req.params.id);
+  });
+  return { ok: true };
+});
+
+// ---------- Model library ----------
+const kindOf = (name: string) => {
+  const n = name.toLowerCase();
+  if (n.endsWith('.3mf')) return '3mf';
+  if (n.endsWith('.gcode') || n.endsWith('.bgcode')) return 'gcode';
+  return ['stl', 'step', 'stp', 'obj', 'scad', 'f3d'].find((e) => n.endsWith('.' + e)) ?? 'other';
+};
+const fileRow = (id: any) => get('SELECT * FROM files WHERE id = ?', id) ?? (() => { throw fail(404, 'File not found'); })();
+const publicFile = (f: any) => ({ ...f, path: undefined, plates: JSON.parse(f.plates), thumb: !!f.thumb });
+
+app.get('/api/files', async () => all('SELECT f.*, p.name project_name FROM files f LEFT JOIN projects p ON p.id = f.project_id ORDER BY f.id DESC').map(publicFile));
+app.post('/api/files', async (req: any) => {
+  const ids: number[] = [];
+  let projectId: any = null;
+  for await (const part of req.parts()) {
+    if (part.type !== 'file') {
+      if (part.fieldname === 'project_id' && part.value) projectId = Number(part.value);
+      continue;
+    }
+    const name = path.basename(part.filename || 'file').replace(/[\x00-\x1f\\/]/g, '_');
+    const stored = path.join(FILES_DIR, `${Date.now()}-${randomBytes(4).toString('hex')}${path.extname(name).toLowerCase()}`);
+    await pipeline(part.file, fs.createWriteStream(stored));
+    if (part.file.truncated) {
+      fs.rmSync(stored, { force: true });
+      throw fail(413, `${name} is larger than the upload limit`);
+    }
+    const kind = kindOf(name);
+    let info = { plates: [] as any[], printable: false, thumbnail: null as Buffer | null };
+    if (kind === '3mf') info = await parse3mf(stored).catch(() => info);
+    const id = Number(
+      run('INSERT INTO files (name, kind, size, path, printable, plates, project_id) VALUES (?, ?, ?, ?, ?, ?, ?)', name, kind, fs.statSync(stored).size, stored, info.printable, JSON.stringify(info.plates), projectId).lastInsertRowid,
+    );
+    if (info.thumbnail) {
+      const thumb = path.join(THUMBS_DIR, `${id}.png`);
+      fs.writeFileSync(thumb, info.thumbnail);
+      run('UPDATE files SET thumb = ? WHERE id = ?', thumb, id);
+    }
+    ids.push(id);
+  }
+  if (!ids.length) throw fail(400, 'No file received');
+  return { ids };
+});
+app.put('/api/files/:id', async (req: any) => (update('files', ['name', 'tags', 'project_id', 'notes'], req.params.id, req.body), { ok: true }));
+app.delete('/api/files/:id', async (req: any) => {
+  const f = fileRow(req.params.id);
+  run('DELETE FROM files WHERE id = ?', f.id);
+  fs.rmSync(f.path, { force: true });
+  if (f.thumb) fs.rmSync(f.thumb, { force: true });
+  return { ok: true };
+});
+app.get('/api/files/:id/thumb', async (req: any, reply) => {
+  const f = fileRow(req.params.id);
+  if (!f.thumb || !fs.existsSync(f.thumb)) throw fail(404, 'No thumbnail');
+  return reply.header('Content-Type', 'image/png').header('Cache-Control', 'private, max-age=86400').send(fs.createReadStream(f.thumb));
+});
+app.get('/api/files/:id/download', async (req: any, reply) => {
+  const f = fileRow(req.params.id);
+  if (!fs.existsSync(f.path)) throw fail(404, 'The file is missing from storage');
+  return reply
+    .header('Content-Type', 'application/octet-stream')
+    .header('Content-Length', fs.statSync(f.path).size)
+    .header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(f.name)}`)
+    .send(fs.createReadStream(f.path));
+});
+
+// ---------- Jobs: queue and history ----------
+const JOB_SELECT = `SELECT j.*, p.name printer_name, o.number order_number, f.thumb IS NOT NULL has_thumb
+  FROM jobs j LEFT JOIN printers p ON p.id = j.printer_id LEFT JOIN orders o ON o.id = j.order_id LEFT JOIN files f ON f.id = j.file_id`;
+const jobRow = (id: any) => get('SELECT * FROM jobs WHERE id = ?', id) ?? (() => { throw fail(404, 'Job not found'); })();
+const withFilaments = (j: any) => ({ ...j, ams_snapshot: undefined, filaments: all('SELECT * FROM job_filaments WHERE job_id = ?', j.id) });
+
+app.get('/api/jobs', async (req: any) => {
+  const active = req.query.view !== 'history';
+  const rows = active
+    ? all(`${JOB_SELECT} WHERE j.status IN ('queued', 'starting', 'printing') ORDER BY j.status = 'queued', j.position, j.id`)
+    : all(`${JOB_SELECT} WHERE j.status IN ('done', 'failed', 'cancelled') ORDER BY j.finished_at DESC LIMIT ?`, Math.min(Number(req.query.limit) || 300, 2000));
+  return rows.map(withFilaments);
+});
+app.post('/api/jobs', async (req: any) => {
+  const b = req.body ?? {};
+  const file = fileRow(b.file_id);
+  if (!file.printable) throw fail(400, 'Only sliced .3mf files can be queued. Slice the model and export it as a .gcode.3mf first.');
+  const copies = Math.min(Math.max(Number(b.copies) || 1, 1), 50);
+  const ids: number[] = [];
+  for (let i = 0; i < copies; i++) {
+    const pos = get("SELECT COALESCE(MAX(position), 0) + 1 p FROM jobs WHERE status = 'queued'").p;
+    ids.push(insert('jobs', ['name', 'file_id', 'printer_id', 'order_id', 'plate', 'position', 'notes'], { ...b, name: b.name || file.name.replace(/(\.gcode)?\.3mf$/i, ''), plate: b.plate || 1, position: pos }));
+  }
+  return { ids };
+});
+// Log a print by hand (for prints made while the app was not running).
+app.post('/api/jobs/manual', async (req: any) => {
+  const b = req.body ?? {};
+  if (!b.name) throw fail(400, 'Missing name');
+  const finished = b.finished_at ? new Date(b.finished_at) : new Date();
+  const duration = Math.max(0, Number(b.duration_min) || 0) * 60;
+  const id = insert('jobs', ['name', 'printer_id', 'order_id', 'status', 'source', 'started_at', 'finished_at', 'duration_s', 'progress', 'notes'], {
+    ...b, status: ['done', 'failed', 'cancelled'].includes(b.status) ? b.status : 'done', source: 'manual',
+    started_at: new Date(finished.getTime() - duration * 1000).toISOString(), finished_at: finished.toISOString(), duration_s: duration, progress: 100,
+  });
+  if (b.printer_id) run('UPDATE printers SET print_hours = print_hours + ? WHERE id = ?', duration / 3600, b.printer_id);
+  setJobFilaments(id, b.filaments ?? [], 'manual');
+  return { id };
+});
+app.put('/api/jobs/:id', async (req: any) => {
+  const job = jobRow(req.params.id);
+  const b = req.body ?? {};
+  update('jobs', job.status === 'queued' ? ['name', 'printer_id', 'order_id', 'plate', 'position', 'notes'] : ['name', 'order_id', 'notes'], job.id, b);
+  if (Array.isArray(b.filaments) && ['done', 'failed', 'cancelled'].includes(job.status)) setJobFilaments(job.id, b.filaments, 'manual');
+  return { ok: true };
+});
+app.post('/api/jobs/reorder', async (req: any) => {
+  tx(() => (req.body?.ids ?? []).forEach((id: number, i: number) => run("UPDATE jobs SET position = ? WHERE id = ? AND status = 'queued'", i + 1, id)));
+  return { ok: true };
+});
+app.delete('/api/jobs/:id', async (req: any) => {
+  const job = jobRow(req.params.id);
+  if (job.status === 'printing') throw fail(400, 'Stop the print before deleting it');
+  setJobFilaments(job.id, [], ''); // returns the filament to the spools
+  if (job.printer_id && job.finished_at) run('UPDATE printers SET print_hours = MAX(0, print_hours - ?) WHERE id = ?', job.duration_s / 3600, job.printer_id);
+  run('DELETE FROM jobs WHERE id = ?', job.id);
+  return { ok: true };
+});
+app.post('/api/jobs/:id/start', async (req: any) => {
+  const job = jobRow(req.params.id);
+  const b = req.body ?? {};
+  if (job.status !== 'queued') throw fail(400, 'This job is not in the queue');
+  const printerId = b.printer_id ?? job.printer_id;
+  if (!printerId) throw fail(400, 'Choose a printer');
+  const conn = printers.get(printerId);
+  const s = conn.state();
+  if (!s.online) throw fail(400, 'The printer is offline');
+  if (ACTIVE_STATES.includes(s.gcode_state) || get("SELECT 1 FROM jobs WHERE printer_id = ? AND status IN ('starting', 'printing')", printerId)) throw fail(400, 'The printer is busy');
+  const file = fileRow(job.file_id);
+  if (!fs.existsSync(file.path)) throw fail(400, 'The file is missing from storage');
+  const mapping: number[] = Array.isArray(b.ams_mapping) ? b.ams_mapping.map(Number) : [];
+  try {
+    await conn.startPrint(file.path, job.name, job.plate, mapping, b.options ?? {});
+  } catch (e: any) {
+    throw fail(502, 'Could not send the print to the printer: ' + e.message);
+  }
+  run("UPDATE jobs SET status = 'starting', printer_id = ?, ams_mapping = ?, options = ?, started_at = ? WHERE id = ?", printerId, JSON.stringify(mapping), JSON.stringify(b.options ?? {}), new Date().toISOString(), job.id);
+  return { ok: true };
+});
+// Close a record by hand if the app missed the end of a print.
+app.post('/api/jobs/:id/finish', async (req: any) => {
+  const job = jobRow(req.params.id);
+  if (!['starting', 'printing'].includes(job.status)) throw fail(400, 'This job is not running');
+  finalizeJob(job, ['done', 'failed', 'cancelled'].includes(req.body?.status) ? req.body.status : 'done', null);
+  return { ok: true };
+});
+
+// ---------- Orders ----------
+const ORDER_SELECT = `SELECT o.*, c.name customer_name,
+  (SELECT COALESCE(SUM(qty * unit_price), 0) FROM order_items i WHERE i.order_id = o.id) subtotal,
+  (SELECT COALESCE(SUM(total_cost), 0) FROM jobs j WHERE j.order_id = o.id) cost,
+  (SELECT COUNT(*) FROM jobs j WHERE j.order_id = o.id) job_count
+  FROM orders o LEFT JOIN customers c ON c.id = o.customer_id`;
+const ORDER_FIELDS = ['number', 'title', 'customer_id', 'status', 'due_date', 'vat_rate', 'notes'];
+function saveItems(orderId: number, items: any) {
+  if (!Array.isArray(items)) return;
+  run('DELETE FROM order_items WHERE order_id = ?', orderId);
+  for (const i of items) if (i.description) run('INSERT INTO order_items (order_id, description, qty, unit_price) VALUES (?, ?, ?, ?)', orderId, i.description, Number(i.qty) || 0, Number(i.unit_price) || 0);
+}
+app.get('/api/orders', async () => all(`${ORDER_SELECT} ORDER BY o.id DESC`));
+app.get('/api/orders/:id', async (req: any) => {
+  const o = get(`${ORDER_SELECT} WHERE o.id = ?`, req.params.id);
+  if (!o) throw fail(404, 'Order not found');
+  return { ...o, items: all('SELECT * FROM order_items WHERE order_id = ? ORDER BY id', o.id), jobs: all(`${JOB_SELECT} WHERE j.order_id = ? ORDER BY j.id`, o.id) };
+});
+app.post('/api/orders', async (req: any) =>
+  tx(() => {
+    const id = insert('orders', ORDER_FIELDS, { vat_rate: Number(getSetting('vat_rate')), ...req.body });
+    if (!req.body?.number) run('UPDATE orders SET number = ? WHERE id = ?', 'O-' + String(id).padStart(4, '0'), id);
+    saveItems(id, req.body?.items);
+    return { id };
+  }),
+);
+app.put('/api/orders/:id', async (req: any) =>
+  tx(() => {
+    update('orders', ORDER_FIELDS, req.params.id, req.body);
+    saveItems(Number(req.params.id), req.body?.items);
+    return { ok: true };
+  }),
+);
+app.delete('/api/orders/:id', async (req: any) => (run('DELETE FROM orders WHERE id = ?', req.params.id), { ok: true }));
+
+// ---------- Maintenance ----------
+const DEFAULT_TASKS: [string, number | null, number | null][] = [
+  ['Clean build plate', null, 14],
+  ['Clean and lubricate rods / linear rails', 300, 90],
+  ['Lubricate Z lead screws', 300, 90],
+  ['Check belt tension', 500, 180],
+  ['Clean nozzle wiper and purge chute', 100, 30],
+  ['Inspect hotend, nozzle and PTFE tube', 500, 180],
+  ['Clean camera lens and chamber', null, 90],
+  ['Replace carbon filter (enclosed printers)', 500, null],
+];
+function taskStatus(t: any) {
+  const hoursLeft = t.interval_hours ? t.interval_hours - (t.print_hours - t.last_done_hours) : null;
+  const since = t.last_done_at ? (Date.now() - Date.parse(t.last_done_at)) / 86400_000 : null;
+  const daysLeft = t.interval_days ? (since === null ? 0 : t.interval_days - since) : null;
+  return { ...t, hours_left: hoursLeft, days_left: daysLeft, due: (hoursLeft !== null && hoursLeft <= 0) || (daysLeft !== null && daysLeft <= 0) };
+}
+const tasks = () => all('SELECT t.*, p.name printer_name, p.print_hours FROM maintenance_tasks t JOIN printers p ON p.id = t.printer_id ORDER BY p.name, t.name').map(taskStatus);
+const TASK_FIELDS = ['printer_id', 'name', 'interval_hours', 'interval_days', 'notes'];
+app.get('/api/maintenance', async () => tasks());
+app.post('/api/maintenance', async (req: any) => {
+  const p = printerRow(req.body?.printer_id);
+  const id = insert('maintenance_tasks', TASK_FIELDS, req.body);
+  run('UPDATE maintenance_tasks SET last_done_at = ?, last_done_hours = ? WHERE id = ?', new Date().toISOString(), p.print_hours, id);
+  return { id };
+});
+app.put('/api/maintenance/:id', async (req: any) => (update('maintenance_tasks', TASK_FIELDS, req.params.id, req.body), { ok: true }));
+app.delete('/api/maintenance/:id', async (req: any) => (run('DELETE FROM maintenance_tasks WHERE id = ?', req.params.id), { ok: true }));
+app.post('/api/maintenance/defaults', async (req: any) => {
+  const p = printerRow(req.body?.printer_id);
+  const nowIso = new Date().toISOString();
+  for (const [name, h, d] of DEFAULT_TASKS) {
+    if (get('SELECT 1 FROM maintenance_tasks WHERE printer_id = ? AND name = ?', p.id, name)) continue;
+    run('INSERT INTO maintenance_tasks (printer_id, name, interval_hours, interval_days, last_done_at, last_done_hours) VALUES (?, ?, ?, ?, ?, ?)', p.id, name, h, d, nowIso, p.print_hours);
+  }
+  return { ok: true };
+});
+app.get('/api/maintenance/log', async () =>
+  all('SELECT l.*, p.name printer_name, pt.name part_name FROM maintenance_log l LEFT JOIN printers p ON p.id = l.printer_id LEFT JOIN parts pt ON pt.id = l.part_id ORDER BY l.done_at DESC LIMIT 500'),
+);
+// Log maintenance: either completes a scheduled task (task_id) or records a one-off entry.
+app.post('/api/maintenance/log', async (req: any) =>
+  tx(() => {
+    const b = req.body ?? {};
+    const task = b.task_id ? get('SELECT * FROM maintenance_tasks WHERE id = ?', b.task_id) : null;
+    const p = printerRow(task?.printer_id ?? b.printer_id);
+    const title = task?.name ?? b.title;
+    if (!title) throw fail(400, 'Missing title');
+    const doneAt = new Date().toISOString();
+    const qty = b.part_id ? Number(b.part_qty) || 1 : null;
+    const id = run('INSERT INTO maintenance_log (printer_id, task_id, title, done_at, print_hours, cost, part_id, part_qty, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      p.id, task?.id ?? null, title, doneAt, p.print_hours, Number(b.cost) || 0, b.part_id || null, qty, b.notes || null).lastInsertRowid;
+    if (task) run('UPDATE maintenance_tasks SET last_done_at = ?, last_done_hours = ? WHERE id = ?', doneAt, p.print_hours, task.id);
+    if (b.part_id) run('UPDATE parts SET qty = MAX(0, qty - ?) WHERE id = ?', qty, b.part_id);
+    return { id: Number(id) };
+  }),
+);
+app.delete('/api/maintenance/log/:id', async (req: any) => (run('DELETE FROM maintenance_log WHERE id = ?', req.params.id), { ok: true }));
+
+// ---------- Dashboard, statistics, settings ----------
+app.get('/api/dashboard', async () => {
+  const month = new Date().toISOString().slice(0, 7);
+  return {
+    month: get(
+      `SELECT COUNT(*) prints, COALESCE(SUM(status = 'failed'), 0) failed, COALESCE(SUM(duration_s), 0) / 3600.0 hours,
+        COALESCE(SUM(filament_g), 0) filament_g, COALESCE(SUM(total_cost), 0) cost
+       FROM jobs WHERE status IN ('done', 'failed', 'cancelled') AND substr(finished_at, 1, 7) = ?`, month),
+    low_spools: all('SELECT * FROM spools WHERE archived = 0 AND remaining_g <= low_g ORDER BY remaining_g'),
+    low_parts: all('SELECT * FROM parts WHERE qty <= min_qty AND min_qty > 0 ORDER BY name'),
+    maintenance_due: tasks().filter((t) => t.due),
+    queued: get("SELECT COUNT(*) n FROM jobs WHERE status = 'queued'").n,
+    open_orders: get("SELECT COUNT(*) n FROM orders WHERE status IN ('accepted', 'in_progress')").n,
+    recent: all(`${JOB_SELECT} WHERE j.status IN ('done', 'failed', 'cancelled') ORDER BY j.finished_at DESC LIMIT 6`),
+  };
+});
+app.get('/api/stats', async () => ({
+  months: all(
+    `SELECT substr(finished_at, 1, 7) month, COUNT(*) prints, SUM(status = 'done') done, SUM(status != 'done') not_done,
+      SUM(duration_s) / 3600.0 hours, SUM(filament_g) filament_g, SUM(filament_cost) filament_cost,
+      SUM(energy_cost) energy_cost, SUM(machine_cost) machine_cost, SUM(total_cost) cost
+     FROM jobs WHERE status IN ('done', 'failed', 'cancelled') AND finished_at IS NOT NULL
+     GROUP BY month ORDER BY month DESC LIMIT 12`),
+  printers: all(
+    `SELECT p.id, p.name, COUNT(j.id) prints, COALESCE(SUM(j.duration_s), 0) / 3600.0 hours, COALESCE(SUM(j.filament_g), 0) filament_g, COALESCE(SUM(j.total_cost), 0) cost
+     FROM printers p LEFT JOIN jobs j ON j.printer_id = p.id AND j.status IN ('done', 'failed', 'cancelled') GROUP BY p.id ORDER BY p.name`),
+}));
+app.get('/api/settings', async () => getSettings());
+app.put('/api/settings', async (req: any) => {
+  for (const k of ['currency', 'kwh_price', 'vat_rate', 'markup_pct']) if (req.body?.[k] !== undefined) setSetting(k, String(req.body[k]));
+  return getSettings();
+});
+app.post('/api/recalculate', async () => {
+  for (const j of all("SELECT id FROM jobs WHERE status IN ('done', 'failed', 'cancelled')")) recalcCosts(j.id);
+  return { ok: true };
+});
+app.get('/api/backup', async (_req, reply) => {
+  const tmp = path.join(DATA_DIR, `backup-${Date.now()}.db`);
+  db.exec(`VACUUM INTO '${tmp.replace(/'/g, "''")}'`);
+  const stream = fs.createReadStream(tmp);
+  stream.on('close', () => fs.rm(tmp, () => {}));
+  return reply
+    .header('Content-Type', 'application/octet-stream')
+    .header('Content-Disposition', `attachment; filename="printdeck-${new Date().toISOString().slice(0, 10)}.db"`)
+    .send(stream);
+});
+
+// ---------- Web UI ----------
+if (fs.existsSync(WEB_DIR)) {
+  await app.register(fastifyStatic, { root: WEB_DIR });
+  app.setNotFoundHandler((req, reply) => {
+    if (req.method === 'GET' && !req.url.startsWith('/api/')) return reply.sendFile('index.html');
+    reply.code(404).send({ error: 'Not found' });
+  });
+}
+
+run('DELETE FROM sessions WHERE expires < ?', Date.now());
+printers.start();
+await app.listen({ port: PORT, host: '0.0.0.0' });
+console.log(`PrintDeck is running on port ${PORT}, data in ${DATA_DIR}`);
+for (const sig of ['SIGTERM', 'SIGINT'] as const) process.on(sig, () => process.exit(0));

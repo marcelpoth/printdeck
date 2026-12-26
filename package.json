@@ -1,0 +1,30 @@
+{
+  "name": "printdeck",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Self-hosted 3D print management for Bambu Lab printers",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server/index.ts",
+    "dev": "node --disable-warning=ExperimentalWarning --watch server/index.ts",
+    "mock": "node --disable-warning=ExperimentalWarning mock/mock-printer.ts",
+    "typecheck": "tsc -p server",
+    "build:web": "npm --prefix web run build"
+  },
+  "dependencies": {
+    "@fastify/cookie": "^11.0.0",
+    "@fastify/multipart": "^9.0.0",
+    "@fastify/static": "^8.0.0",
+    "basic-ftp": "^5.0.5",
+    "fastify": "^5.0.0",
+    "mqtt": "^5.10.0",
+    "yauzl": "^3.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/yauzl": "^2.10.3",
+    "aedes": "^0.51.3",
+    "typescript": "^5.6.0"
+  }
+}
