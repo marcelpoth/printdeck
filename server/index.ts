@@ -101,9 +101,9 @@ function update(table: string, fields: string[], id: any, body: any) {
   if (f.length) run(`UPDATE ${table} SET ${f.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, ...f.map((k) => (body[k] === '' ? null : body[k])), id);
   if (!get(`SELECT 1 FROM ${table} WHERE id = ?`, id)) throw fail(404, 'Not found');
 }
-function crud(name: string, table: string, fields: string[], listSql?: string) {
+function crud(name: string, table: string, fields: string[], listSql?: string, create?: (body: any) => any) {
   app.get(`/api/${name}`, async () => all(listSql ?? `SELECT * FROM ${table} ORDER BY id DESC`));
-  app.post(`/api/${name}`, async (req: any) => ({ id: insert(table, fields, req.body) }));
+  app.post(`/api/${name}`, async (req: any) => (create ? create(req.body) : { id: insert(table, fields, req.body) }));
   app.put(`/api/${name}/:id`, async (req: any) => (update(table, fields, req.params.id, req.body), { ok: true }));
   app.delete(`/api/${name}/:id`, async (req: any) => (run(`DELETE FROM ${table} WHERE id = ?`, req.params.id), { ok: true }));
 }
@@ -191,7 +191,13 @@ app.get('/api/events', (req, reply) => {
 
 // ---------- Filament ----------
 const SPOOL_FIELDS = ['brand', 'material', 'name', 'color_name', 'color_hex', 'initial_g', 'remaining_g', 'price', 'low_g', 'location', 'purchased_at', 'notes', 'archived'];
-crud('spools', 'spools', SPOOL_FIELDS, 'SELECT s.*, p.name printer_name FROM spools s LEFT JOIN printers p ON p.id = s.printer_id ORDER BY s.archived, s.material, s.brand, s.color_name');
+crud('spools', 'spools', SPOOL_FIELDS, 'SELECT s.*, p.name printer_name FROM spools s LEFT JOIN printers p ON p.id = s.printer_id ORDER BY s.archived, s.material, s.brand, s.color_name, s.id', (body) => {
+  // "quantity" adds several identical spools in one go, e.g. a multi-spool order.
+  const quantity = Math.round(Number(body?.quantity ?? 1));
+  if (!(quantity >= 1 && quantity <= 100)) throw fail(400, 'Enter a number of spools between 1 and 100');
+  const ids = tx(() => Array.from({ length: quantity }, () => insert('spools', SPOOL_FIELDS, body)));
+  return { id: ids[0], ids };
+});
 app.post('/api/spools/:id/assign', async (req: any) => {
   const { printer_id = null, ams_id = null, tray_id = null } = req.body ?? {};
   tx(() => {

@@ -19,7 +19,16 @@ const FIELDS: Field[] = [
   { key: 'archived', label: 'Archived (used up or discarded)', type: 'checkbox' },
   { key: 'notes', label: 'Notes', type: 'textarea' },
 ];
-const NEW = { material: 'PLA', color_hex: '#888888', initial_g: 1000, remaining_g: 1000, low_g: 150, price: 0 };
+const NEW = { material: 'PLA', color_hex: '#888888', initial_g: 1000, remaining_g: 1000, low_g: 150, price: 0, quantity: 1 };
+const QUANTITY: Field = { key: 'quantity', label: 'Number of identical spools', type: 'number', step: '1', hint: 'Adds this many separate spools. The price is per spool.' };
+const MAX_QUANTITY = 100;
+
+/** Adds one or more identical spools. */
+async function addSpools({ quantity, ...spool }: any) {
+  const n = Math.round(Number(quantity) || 1);
+  if (n < 1 || n > MAX_QUANTITY) throw new Error(`Enter a number of spools between 1 and ${MAX_QUANTITY}`);
+  await post('/spools', { ...spool, quantity: n });
+}
 
 export function Filament() {
   const { data: spools, reload, loaded } = useData<any[]>('/spools', []);
@@ -34,7 +43,7 @@ export function Filament() {
     <>
       <PageHead title="Filament">
         <input type="search" placeholder="Search" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search spools" />
-        <button className="primary" onClick={() => setEdit(NEW)}>Add spool</button>
+        <button className="primary" onClick={() => setEdit(NEW)}>Add spools</button>
       </PageHead>
       <p className="muted">{active.length} spools · {grams(totalG)} in stock · worth {money(totalValue)}
         {' · '}<label className="inline"><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show archived</label>
@@ -65,8 +74,10 @@ export function Filament() {
         </div>
       )}
       {edit && (
-        <FormModal title={edit.id ? 'Edit spool' : 'Add spool'} fields={FIELDS} initial={edit} onClose={() => setEdit(null)}
-          onSave={(v) => (edit.id ? put(`/spools/${edit.id}`, v) : post('/spools', v)).then(reload)}
+        <FormModal title={edit.id ? 'Edit spool' : 'Add spools'} initial={edit} onClose={() => setEdit(null)}
+          fields={edit.id ? FIELDS : [...FIELDS.slice(0, 6), QUANTITY, ...FIELDS.slice(6).filter((f) => f.key !== 'archived')]}
+          saveLabel={edit.id ? undefined : 'Add'}
+          onSave={(v) => (edit.id ? put(`/spools/${edit.id}`, v) : addSpools(v)).then(reload)}
           onDelete={edit.id ? () => del(`/spools/${edit.id}`).then(reload) : undefined} />
       )}
     </>
