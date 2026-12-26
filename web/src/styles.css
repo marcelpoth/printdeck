@@ -185,3 +185,25 @@ footer { display: flex; gap: 8px; align-items: center; margin-top: 18px; flex-wr
 }
 .camera-msg { padding: 20px; text-align: center; max-width: 520px; color: #c9d1d9; }
 .reason { display: inline-block; max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+
+.warn-text { color: var(--warn); }
+.ok-text { color: var(--ok); }
+.notice.info { background: var(--info-bg); color: var(--info); }
+.ready { margin-top: 4px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+a.button { display: inline-flex; align-items: center; padding: 7px 12px; border: 1px solid var(--line); border-radius: 8px; color: inherit; text-decoration: none; background: var(--panel); font-weight: 500; }
+tr.sub td { background: var(--bg); color: var(--muted); }
+.labels { display: flex; flex-wrap: wrap; gap: 3mm; }
+.label { width: 62mm; height: 29mm; box-sizing: border-box; padding: 2mm; display: flex; align-items: center; gap: 2.5mm; border: 1px dashed #999; border-radius: 2mm; background: #fff; color: #000; cursor: pointer; overflow: hidden; break-inside: avoid; }
+.label.off { opacity: 0.3; }
+.label .qr { height: 100%; aspect-ratio: 1; flex-shrink: 0; fill: #000; }
+.label div { display: flex; flex-direction: column; gap: 0.6mm; min-width: 0; font-size: 9pt; line-height: 1.2; }
+.label b { font-size: 10pt; }
+.label small { font-size: 7.5pt; color: #333; }
+.label .swatch { border: 1px solid #666; }
+@media print {
+  aside, .menu-btn, .toasts, .no-print, main > h1, main > .page-head, .label.off { display: none !important; }
+  body, main { background: #fff !important; padding: 0 !important; margin: 0 !important; max-width: none !important; }
+  .label { border-color: transparent; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .labels.single { display: block; }
+  .labels.single .label { break-after: page; border: 0; border-radius: 0; }
+}

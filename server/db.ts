@@ -113,6 +113,10 @@ addColumn('jobs', 'thumb', 'TEXT');
 addColumn('jobs', 'plate_info', 'TEXT');
 addColumn('jobs', 'fail_reason', 'TEXT');
 addColumn('jobs', 'end_layer', 'TEXT');
+addColumn('jobs', 'start_at', 'TEXT');
+addColumn('jobs', 'scheduled_at', 'TEXT');
+addColumn('jobs', 'schedule_note', 'TEXT');
+addColumn('spools', 'rfid_uuid', 'TEXT');
 addColumn('spools', 'buy_url', 'TEXT');
 addColumn('spools', 'no_reorder', 'INTEGER NOT NULL DEFAULT 0');
 
@@ -141,6 +145,7 @@ const DEFAULTS: Record<string, string> = {
   notify_done: '1',
   notify_failed: '1',
   notify_low: '1',
+  auto_spools: '1',
 };
 export function getSettings(): Record<string, string> {
   const out = { ...DEFAULTS };

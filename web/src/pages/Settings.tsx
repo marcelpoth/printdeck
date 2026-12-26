@@ -31,6 +31,13 @@ export function Settings() {
         </form>
       </section>
       <section className="panel narrow">
+        <h3>Filament</h3>
+        <label className="confirm"><input type="checkbox" checked={v.auto_spools !== '0' && v.auto_spools !== 0}
+          onChange={(e) => { const auto_spools = e.target.checked ? '1' : '0'; setV({ ...v, auto_spools }); attempt(() => put('/settings', { auto_spools }), 'Saved.'); }} />
+          {' '}Recognise Bambu Lab spools by their RFID tag</label>
+        <p className="muted">When a tagged spool is loaded, PrintDeck links it to that slot, and adds it to your filament if it is new. Other brands have no tag and are linked by hand.</p>
+      </section>
+      <section className="panel narrow">
         <h3>Notifications</h3>
         <p className="muted">Fill in the channels you want. Leave the others empty.</p>
         <form onSubmit={async (e) => {

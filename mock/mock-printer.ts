@@ -33,7 +33,7 @@ const st: any = {
       tray: [
         { id: '0', tray_type: 'PLA', tray_sub_brands: 'PLA Basic', tray_color: 'FFFFFFFF', remain: 80 },
         { id: '1', tray_type: 'PLA', tray_sub_brands: 'PLA Matte', tray_color: '000000FF', remain: 55 },
-        { id: '2', tray_type: 'PETG', tray_sub_brands: 'PETG HF', tray_color: 'F2754EFF', remain: 30 },
+        { id: '2', tray_type: 'PETG', tray_sub_brands: 'PETG HF', tray_color: 'F2754EFF', remain: 30, tray_uuid: '5A3C1E0F9B7D4A62B1C8E4F0A6D29B31', tray_weight: '1000' },
         { id: '3' },
       ],
     }],

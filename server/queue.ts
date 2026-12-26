@@ -1,0 +1,167 @@
+import fs from 'node:fs';
+import { all, get, run, tx, getSetting } from './db.ts';
+import { printers, ACTIVE_STATES } from './bambu.ts';
+import type { PrinterConn, PrinterState, Tray } from './bambu.ts';
+import { colorDistance, jobPlate, spoolInSlot } from './jobs.ts';
+import { notify } from './notify.ts';
+
+const fail = (code: number, message: string) => Object.assign(new Error(message), { statusCode: code });
+const traysOf = (s: PrinterState): Tray[] => [...s.ams.flatMap((a) => a.trays), ...(s.external ? [s.external] : [])];
+const slotIndex = (t: Tray) => (t.ams_id === 255 ? 254 : t.ams_id * 4 + t.tray_id);
+const slotName = (t: Tray) => (t.ams_id === 255 ? 'the external spool' : `AMS ${String.fromCharCode(65 + t.ams_id)}${t.tray_id + 1}`);
+const spoolLabel = (sp: any) => [sp.brand, sp.material, sp.color_name].filter(Boolean).join(' ');
+
+// How far a loaded colour may be from the sliced one (sum of red, green and blue differences) and still count as the same.
+const COLOUR_TOLERANCE = 96;
+
+export interface Readiness {
+  printer_id: number; printer_name: string;
+  status: 'ready' | 'busy' | 'offline' | 'filament';
+  issues: string[]; mapping: number[];
+}
+
+/** Whether a queued job could start on a printer right now: printer free, right filament loaded, enough of it left. */
+export function readinessOn(job: any, printer: any): Readiness {
+  let s: PrinterState | null = null;
+  try {
+    s = printers.get(printer.id).state();
+  } catch {
+    // not connected
+  }
+  const issues: string[] = [];
+  const mapping: number[] = [];
+  if (s?.online) {
+    const loaded = traysOf(s).filter((t) => t.type);
+    for (const f of (jobPlate(job)?.filaments ?? []) as any[]) {
+      const best = loaded
+        .filter((t) => t.type.toUpperCase() === String(f.type).toUpperCase())
+        .sort((a, b) => colorDistance(a.color, f.color) - colorDistance(b.color, f.color))[0];
+      mapping[f.id - 1] = best ? slotIndex(best) : -1;
+      if (!best) issues.push(`No ${f.type} is loaded`);
+      else if (colorDistance(best.color, f.color) > COLOUR_TOLERANCE) issues.push(`${f.type} is loaded, but not in the colour the file was sliced for`);
+      else {
+        const spool = spoolInSlot(printer.id, best.ams_id, best.tray_id);
+        if (spool && spool.remaining_g < f.used_g) issues.push(`Only ${Math.round(spool.remaining_g)} g left of ${spoolLabel(spool)} in ${slotName(best)}; this print needs ${Math.round(f.used_g)} g`);
+      }
+    }
+  }
+  const busy = !!s && (ACTIVE_STATES.includes(s.gcode_state) || !!get("SELECT 1 FROM jobs WHERE printer_id = ? AND status IN ('starting', 'printing')", printer.id));
+  return {
+    printer_id: printer.id, printer_name: printer.name,
+    status: !s?.online ? 'offline' : busy ? 'busy' : issues.length ? 'filament' : 'ready',
+    issues, mapping: Array.from(mapping, (m) => m ?? -1),
+  };
+}
+
+/** Readiness of a queued job on its chosen printer, or on every printer when none is chosen. */
+export function readiness(job: any): Readiness[] {
+  const rows = job.printer_id ? all('SELECT id, name FROM printers WHERE id = ?', job.printer_id) : all('SELECT id, name FROM printers WHERE enabled = 1 ORDER BY name');
+  return rows.map((p) => readinessOn(job, p));
+}
+
+/** Uploads a queued job's file to a printer and starts it. */
+export async function startJob(job: any, printerId: number, mapping: number[], options: any) {
+  if (job.status !== 'queued') throw fail(400, 'This job is not in the queue');
+  if (!printerId) throw fail(400, 'Choose a printer');
+  const conn = printers.get(printerId);
+  const s = conn.state();
+  if (!s.online) throw fail(400, 'The printer is offline');
+  if (ACTIVE_STATES.includes(s.gcode_state) || get("SELECT 1 FROM jobs WHERE printer_id = ? AND status IN ('starting', 'printing')", printerId)) throw fail(400, 'The printer is busy');
+  const file = job.file_id ? get('SELECT * FROM files WHERE id = ?', job.file_id) : null;
+  if (!file || !fs.existsSync(file.path)) throw fail(400, 'The file is missing from storage');
+  try {
+    await conn.startPrint(file.path, job.name, job.plate, mapping, options ?? {});
+  } catch (e: any) {
+    throw fail(502, 'Could not send the print to the printer: ' + e.message);
+  }
+  run("UPDATE jobs SET status = 'starting', printer_id = ?, ams_mapping = ?, options = ?, started_at = ?, start_at = NULL, schedule_note = NULL WHERE id = ?",
+    printerId, JSON.stringify(mapping), JSON.stringify(options ?? {}), new Date().toISOString(), job.id);
+}
+
+// ---------- Scheduled starts ----------
+const OFFLINE_GRACE_MS = 15 * 60_000;
+const sending = new Set<number>();
+
+/**
+ * Starts queued jobs whose scheduled time has come. A job is only started when nothing suggests the build plate
+ * could be occupied: the printer is free and no other print has run on it since the schedule was set.
+ * Otherwise the schedule is dropped, with the reason saved on the job and sent as a notification.
+ */
+export async function runSchedule() {
+  for (const job of all("SELECT * FROM jobs WHERE status = 'queued' AND start_at IS NOT NULL AND start_at <= ?", new Date().toISOString())) {
+    if (sending.has(job.id)) continue;
+    const hold = (why: string) => {
+      run('UPDATE jobs SET start_at = NULL, schedule_note = ? WHERE id = ?', why, job.id);
+      notify('failed', `Scheduled print not started: ${job.name}`, why);
+    };
+    const printer = job.printer_id ? get('SELECT id, name FROM printers WHERE id = ?', job.printer_id) : null;
+    if (!printer) { hold('The printer it was scheduled on no longer exists.'); continue; }
+    const since = job.scheduled_at ?? job.start_at;
+    if (get("SELECT 1 FROM jobs WHERE printer_id = ? AND id != ? AND (status IN ('starting', 'printing') OR finished_at > ? OR started_at > ?)", printer.id, job.id, since, since)) {
+      hold(`Another print ran on ${printer.name} after this was scheduled, so the build plate may not be clear.`);
+      continue;
+    }
+    const r = readinessOn(job, printer);
+    if (r.status === 'offline') {
+      if (Date.now() - Date.parse(job.start_at) > OFFLINE_GRACE_MS) hold(`${printer.name} was offline at the scheduled time.`);
+      continue;
+    }
+    if (r.status === 'busy') { hold(`${printer.name} was busy at the scheduled time.`); continue; }
+    if (r.status === 'filament') { hold(`${r.issues.join('. ')}.`); continue; }
+    sending.add(job.id);
+    try {
+      await startJob(job, printer.id, r.mapping, JSON.parse(job.options || '{}'));
+    } catch (e: any) {
+      hold(e.message);
+    } finally {
+      sending.delete(job.id);
+    }
+  }
+}
+
+// ---------- Spools with a Bambu RFID tag ----------
+const BASIC_COLOURS: [string, string][] = [
+  ['White', '#ffffff'], ['Black', '#000000'], ['Grey', '#808080'], ['Silver', '#c0c0c0'], ['Red', '#d32f2f'], ['Orange', '#f57c00'],
+  ['Yellow', '#fdd835'], ['Green', '#2e9e44'], ['Blue', '#1e63d0'], ['Purple', '#7b3fb5'], ['Pink', '#f06292'], ['Brown', '#795548'], ['Beige', '#e6d5b8'],
+];
+const colourName = (hex: string) => [...BASIC_COLOURS].sort((a, b) => colorDistance(a[1], hex) - colorDistance(b[1], hex))[0][0];
+
+const seenTags = new Map<number, string>();
+/**
+ * Bambu spools identify themselves through their RFID tag. When one is loaded, link the matching spool to that slot,
+ * or add it to the inventory if it is new. Runs when the set of tagged spools in a printer changes.
+ */
+export function syncSpools(conn: PrinterConn) {
+  if (!conn.online || getSetting('auto_spools') === '0') return;
+  const id = conn.row.id;
+  const tagged = traysOf(conn.state()).filter((t) => t.uuid && t.type);
+  const key = tagged.map((t) => `${t.ams_id}:${t.tray_id}:${t.uuid}`).join();
+  if (seenTags.get(id) === key) return;
+  seenTags.set(id, key);
+  tx(() => {
+    for (const t of tagged) {
+      const inSlot = spoolInSlot(id, t.ams_id, t.tray_id);
+      let spool = get('SELECT * FROM spools WHERE rfid_uuid = ?', t.uuid);
+      if (spool && inSlot?.id === spool.id) continue;
+      if (!spool && inSlot && !inSlot.rfid_uuid && String(inSlot.material).toUpperCase() === t.type.toUpperCase()) {
+        // A spool the user already linked to this slot by hand: remember its tag.
+        run('UPDATE spools SET rfid_uuid = ? WHERE id = ?', t.uuid, inSlot.id);
+        continue;
+      }
+      if (!spool) {
+        const weight = t.weight > 0 ? t.weight : 1000;
+        const color = t.color || '#888888';
+        const like = get('SELECT * FROM spools WHERE material = ? AND COALESCE(name, \'\') = ? AND lower(color_hex) = lower(?) ORDER BY id DESC LIMIT 1', t.type, t.name, color);
+        const r = run(
+          `INSERT INTO spools (brand, material, name, color_name, color_hex, initial_g, remaining_g, price, low_g, buy_url, purchased_at, notes, rfid_uuid)
+           VALUES ('Bambu Lab', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Added automatically from its RFID tag.', ?)`,
+          t.type, t.name, like?.color_name || colourName(color), color, weight, t.remain >= 0 ? (weight * t.remain) / 100 : weight,
+          like?.price ?? 0, like?.low_g ?? 150, like?.buy_url ?? null, new Date().toISOString().slice(0, 10), t.uuid,
+        );
+        spool = { id: Number(r.lastInsertRowid) };
+      }
+      run('UPDATE spools SET printer_id = NULL, ams_id = NULL, tray_id = NULL WHERE printer_id = ? AND ams_id = ? AND tray_id = ?', id, t.ams_id, t.tray_id);
+      run('UPDATE spools SET printer_id = ?, ams_id = ?, tray_id = ?, archived = 0 WHERE id = ?', id, t.ams_id, t.tray_id, spool.id);
+    }
+  });
+}
