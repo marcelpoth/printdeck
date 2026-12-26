@@ -1,8 +1,8 @@
 # PrintDeck on TrueNAS SCALE: Apps → Discover Apps → ⋮ → Install via YAML, then paste this file.
-# Change the image owner and the dataset path below first.
+# Change the dataset path below first.
 services:
   printdeck:
-    image: ghcr.io/YOUR_GITHUB_USER/printdeck:latest
+    image: ghcr.io/marcelpoth/printdeck:latest
     container_name: printdeck
     restart: unless-stopped
     ports:
