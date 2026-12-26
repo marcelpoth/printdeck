@@ -9,6 +9,12 @@ Self-hosted 3D print management for Bambu Lab printers. One Docker container, ma
 - **Costs and orders**: filament, electricity and machine cost per print. Customers, quotes and orders with margin.
 - **Maintenance**: schedules by print hours or days, a maintenance log, and spare parts stock.
 
+- **Smart queue**: each queued print shows whether it can start now: printer free, right filament loaded, enough left on the spool.
+- **Scheduled starts**: start a queued print by itself at a set time. It is skipped, with a notification, if the printer is busy or offline, the filament is wrong, or another print has run on the printer since you scheduled it.
+- **Print again** from the history, and **failure statistics** per printer, material and file.
+- **Bambu RFID spools** are recognised when loaded, linked to their slot and added to your filament if new (can be turned off under Settings).
+- **Spool labels with QR codes**: print labels and scan one with your phone to open the spool and link it to a slot.
+- **Price history**: what each filament has cost per kilo over time.
 - **Failure reasons**: when a print fails, the printer's error is saved on the print record in plain words, and included in the notification. The texts are downloaded from Bambu Lab's public error list and cached; without internet access the app shows the error code instead.
 - **Notifications**: phone push (ntfy), Discord, email or a webhook when a print finishes, fails, or a spool runs low. Set up under Settings.
 - **Reorder list**: filaments that are low or used up, with a link to where you buy them.

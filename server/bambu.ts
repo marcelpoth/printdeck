@@ -16,7 +16,7 @@ export const RTSP_MODELS = ['X1C', 'X1E', 'X1', 'H2D', 'H2S', 'P2S'];
 /** Models without a chamber temperature sensor: they report a meaningless fixed value. */
 const NO_CHAMBER_SENSOR = ['P1P', 'P1S', 'A1', 'A1 mini'];
 
-export interface Tray { ams_id: number; tray_id: number; type: string; color: string; name: string; remain: number }
+export interface Tray { ams_id: number; tray_id: number; type: string; color: string; name: string; remain: number; uuid: string; weight: number }
 export interface PrinterState {
   id: number; online: boolean; error: string | null; updated: number;
   gcode_state: string; percent: number; remaining_min: number; layer: number; total_layers: number;
@@ -42,6 +42,9 @@ function toTray(t: any, ams_id: number): Tray {
     color: t.tray_color ? '#' + String(t.tray_color).slice(0, 6) : '',
     name: t.tray_sub_brands || t.tray_id_name || '',
     remain: num(t.remain, -1),
+    // Bambu spools carry an RFID tag with a unique id; other spools report zeros.
+    uuid: /^0*$/.test(String(t.tray_uuid ?? '')) ? '' : String(t.tray_uuid),
+    weight: num(t.tray_weight),
   };
 }
 

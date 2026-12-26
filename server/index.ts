@@ -12,6 +12,7 @@ import { cameraFrame, cameraProblem, stopCamera } from './camera.ts';
 import { parse3mf } from './threemf.ts';
 import { notify, channelNames } from './notify.ts';
 import { loadErrorTexts } from './errors.ts';
+import { readiness, startJob, runSchedule, syncSpools } from './queue.ts';
 import { trackState, expireStarting, finalizeJob, setJobFilaments, recalcCosts, requestCancel } from './jobs.ts';
 
 const PORT = Number(process.env.PORT || 8080);
@@ -166,6 +167,7 @@ const dirty = new Set<number>();
 printers.on('state', (conn) => {
   try {
     trackState(conn);
+    syncSpools(conn);
   } catch (e) {
     app.log.error(e);
   }
@@ -178,6 +180,7 @@ setInterval(() => {
   for (const send of listeners) send(JSON.stringify(states));
 }, 1000);
 setInterval(expireStarting, 30_000);
+setInterval(() => runSchedule().catch((e) => app.log.error(e)), 20_000);
 
 app.get('/api/events', (req, reply) => {
   reply.hijack();
@@ -286,7 +289,7 @@ app.get('/api/jobs', async (req: any) => {
   const rows = active
     ? all(`${JOB_SELECT} WHERE j.status IN ('queued', 'starting', 'printing') ORDER BY j.status = 'queued', j.position, j.id`)
     : all(`${JOB_SELECT} WHERE j.status IN ('done', 'failed', 'cancelled') ORDER BY j.finished_at DESC LIMIT ?`, Math.min(Number(req.query.limit) || 300, 2000));
-  return rows.map(withFilaments);
+  return rows.map(withFilaments).map((j) => (j.status === 'queued' ? { ...j, readiness: readiness(j) } : j));
 });
 app.get('/api/jobs/:id/thumb', async (req: any, reply) => {
   const job = jobRow(req.params.id);
@@ -343,23 +346,32 @@ app.delete('/api/jobs/:id', async (req: any) => {
 app.post('/api/jobs/:id/start', async (req: any) => {
   const job = jobRow(req.params.id);
   const b = req.body ?? {};
-  if (job.status !== 'queued') throw fail(400, 'This job is not in the queue');
-  const printerId = b.printer_id ?? job.printer_id;
-  if (!printerId) throw fail(400, 'Choose a printer');
-  const conn = printers.get(printerId);
-  const s = conn.state();
-  if (!s.online) throw fail(400, 'The printer is offline');
-  if (ACTIVE_STATES.includes(s.gcode_state) || get("SELECT 1 FROM jobs WHERE printer_id = ? AND status IN ('starting', 'printing')", printerId)) throw fail(400, 'The printer is busy');
-  const file = fileRow(job.file_id);
-  if (!fs.existsSync(file.path)) throw fail(400, 'The file is missing from storage');
-  const mapping: number[] = Array.isArray(b.ams_mapping) ? b.ams_mapping.map(Number) : [];
-  try {
-    await conn.startPrint(file.path, job.name, job.plate, mapping, b.options ?? {});
-  } catch (e: any) {
-    throw fail(502, 'Could not send the print to the printer: ' + e.message);
-  }
-  run("UPDATE jobs SET status = 'starting', printer_id = ?, ams_mapping = ?, options = ?, started_at = ? WHERE id = ?", printerId, JSON.stringify(mapping), JSON.stringify(b.options ?? {}), new Date().toISOString(), job.id);
+  await startJob(job, b.printer_id ?? job.printer_id, Array.isArray(b.ams_mapping) ? b.ams_mapping.map(Number) : [], b.options ?? {});
   return { ok: true };
+});
+// Start a queued job by itself at a set time.
+app.put('/api/jobs/:id/schedule', async (req: any) => {
+  const job = jobRow(req.params.id);
+  const b = req.body ?? {};
+  if (job.status !== 'queued') throw fail(400, 'This job is not in the queue');
+  const at = new Date(b.start_at);
+  if (isNaN(at.getTime()) || at.getTime() < Date.now() + 30_000) throw fail(400, 'Choose a time in the future');
+  const printerId = b.printer_id ?? job.printer_id;
+  if (!printerId || !get('SELECT 1 FROM printers WHERE id = ?', printerId)) throw fail(400, 'Choose a printer');
+  run('UPDATE jobs SET start_at = ?, scheduled_at = ?, schedule_note = NULL, printer_id = ?, options = ? WHERE id = ?', at.toISOString(), new Date().toISOString(), printerId, JSON.stringify(b.options ?? {}), job.id);
+  return { ok: true };
+});
+app.delete('/api/jobs/:id/schedule', async (req: any) => {
+  run("UPDATE jobs SET start_at = NULL, schedule_note = NULL WHERE id = ? AND status = 'queued'", jobRow(req.params.id).id);
+  return { ok: true };
+});
+// Queue a finished print again.
+app.post('/api/jobs/:id/reprint', async (req: any) => {
+  const job = jobRow(req.params.id);
+  const file = job.file_id ? get('SELECT * FROM files WHERE id = ?', job.file_id) : null;
+  if (!file?.printable) throw fail(400, 'This print has no sliced file in the Library, so it cannot be queued again. Upload the file to the Library first.');
+  const pos = get("SELECT COALESCE(MAX(position), 0) + 1 p FROM jobs WHERE status = 'queued'").p;
+  return { id: insert('jobs', ['name', 'file_id', 'printer_id', 'order_id', 'plate', 'position'], { ...job, position: pos }) };
 });
 // Close a record by hand if the app missed the end of a print.
 app.post('/api/jobs/:id/finish', async (req: any) => {
@@ -487,10 +499,20 @@ app.get('/api/stats', async () => ({
      FROM jobs WHERE status IN ('done', 'failed', 'cancelled') AND finished_at IS NOT NULL
      GROUP BY month ORDER BY month DESC LIMIT 12`),
   printers: all(
-    `SELECT p.id, p.name, COUNT(j.id) prints, COALESCE(SUM(j.duration_s), 0) / 3600.0 hours, COALESCE(SUM(j.filament_g), 0) filament_g, COALESCE(SUM(j.total_cost), 0) cost
+    `SELECT p.id, p.name, COUNT(j.id) prints, COALESCE(SUM(j.status = 'failed'), 0) failed, COALESCE(SUM(j.status = 'cancelled'), 0) cancelled, COALESCE(SUM(j.duration_s), 0) / 3600.0 hours, COALESCE(SUM(j.filament_g), 0) filament_g, COALESCE(SUM(j.total_cost), 0) cost
      FROM printers p LEFT JOIN jobs j ON j.printer_id = p.id AND j.status IN ('done', 'failed', 'cancelled') GROUP BY p.id ORDER BY p.name`),
+  // Reliability: how often prints fail, and why.
+  materials: all(
+    `SELECT material, COUNT(*) prints, SUM(status = 'failed') failed FROM (
+       SELECT DISTINCT j.id, j.status, s.material FROM jobs j JOIN job_filaments jf ON jf.job_id = j.id JOIN spools s ON s.id = jf.spool_id
+       WHERE j.status IN ('done', 'failed', 'cancelled'))
+     GROUP BY material ORDER BY prints DESC`),
+  files: all(
+    `SELECT name, COUNT(*) prints, SUM(status = 'failed') failed FROM jobs WHERE status IN ('done', 'failed', 'cancelled')
+     GROUP BY name HAVING failed > 0 ORDER BY failed DESC, prints DESC LIMIT 10`),
+  reasons: all("SELECT fail_reason reason, COUNT(*) n, MAX(finished_at) last FROM jobs WHERE status = 'failed' AND fail_reason IS NOT NULL GROUP BY fail_reason ORDER BY n DESC, last DESC LIMIT 10"),
 }));
-const SETTING_KEYS = ['currency', 'kwh_price', 'vat_rate', 'markup_pct', 'notify_done', 'notify_failed', 'notify_low',
+const SETTING_KEYS = ['auto_spools', 'currency', 'kwh_price', 'vat_rate', 'markup_pct', 'notify_done', 'notify_failed', 'notify_low',
   'notify_ntfy_url', 'notify_discord_url', 'notify_webhook_url', 'notify_email_to', 'smtp_host', 'smtp_port', 'smtp_user', 'smtp_from'];
 // The SMTP password is write-only: the app reports whether one is saved, never the value.
 const publicSettings = () => ({ ...getSettings(), smtp_pass_set: getSetting('secret_smtp_pass') ? 1 : 0 });

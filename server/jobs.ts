@@ -19,7 +19,7 @@ function snapshot(s: PrinterState) {
   return JSON.stringify(trays.map((t) => ({ ams_id: t.ams_id, tray_id: t.tray_id, remain: t.remain })));
 }
 
-const spoolInSlot = (printerId: number, amsId: number, trayId: number) =>
+export const spoolInSlot = (printerId: number, amsId: number, trayId: number) =>
   get('SELECT * FROM spools WHERE printer_id = ? AND ams_id = ? AND tray_id = ? AND archived = 0', printerId, amsId, trayId);
 
 /** Replaces a job's filament usage, adjusting spool stock for the difference, then recalculates costs. */
@@ -55,14 +55,14 @@ export function recalcCosts(jobId: number) {
 }
 
 /** The slicer's data for the plate a job printed: from the library file, or fetched from the printer. */
-function jobPlate(job: any): any {
+export function jobPlate(job: any): any {
   if (job.plate_info) return JSON.parse(job.plate_info);
   if (!job.file_id) return null;
   const file = get('SELECT plates FROM files WHERE id = ?', job.file_id);
   return (JSON.parse(file?.plates || '[]') as any[]).find((p) => p.index === job.plate) ?? null;
 }
 
-function colorDistance(a: string, b: string) {
+export function colorDistance(a: string, b: string) {
   const rgb = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) || 0);
   const [x, y] = [rgb(a), rgb(b)];
   return Math.abs(x[0] - y[0]) + Math.abs(x[1] - y[1]) + Math.abs(x[2] - y[2]);

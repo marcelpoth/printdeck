@@ -55,7 +55,7 @@ export function useData<T = any>(path: string | null, initial: T): { data: T; re
 }
 
 // ----- Live printer state -----
-export interface Tray { ams_id: number; tray_id: number; type: string; color: string; name: string; remain: number }
+export interface Tray { ams_id: number; tray_id: number; type: string; color: string; name: string; remain: number; uuid: string; weight: number }
 export interface PState {
   id: number; online: boolean; error: string | null; gcode_state: string; percent: number; remaining_min: number;
   layer: number; total_layers: number; nozzle: number; nozzle_target: number; bed: number; bed_target: number;

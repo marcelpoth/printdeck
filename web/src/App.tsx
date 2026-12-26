@@ -65,10 +65,10 @@ export function App() {
   if (!auth) return null;
   if (!auth.authed) return <Login setup={auth.setup} onDone={check} />;
 
-  const [section, param] = hash.split('/');
+  const [section, param, sub] = hash.split('/');
   const page =
     section === 'printers' ? (param ? <PrinterDetail id={Number(param)} /> : <Printers />)
-    : section === 'filament' ? <Filament />
+    : section === 'filament' ? <Filament view={param} id={Number(sub) || 0} />
     : section === 'prints' ? <Prints />
     : section === 'library' ? <Library />
     : section === 'orders' ? <Orders />

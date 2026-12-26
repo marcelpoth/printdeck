@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { useData, usePrinterStates, post, put, del, attempt, money, grams, dur, dayTime, slotName, isActive } from '../api';
+import { useData, usePrinterStates, post, put, del, attempt, notify, money, grams, dur, dayTime, slotName, isActive } from '../api';
 import type { Tray } from '../api';
-import { Bar, Empty, Fields, Modal, PageHead, Status, Swatch, Tabs } from '../ui';
+import { Badge, Bar, Empty, Fields, Modal, PageHead, Status, Swatch, Tabs } from '../ui';
 
 const spoolLabel = (s: any) => `${[s.brand, s.material, s.color_name].filter(Boolean).join(' ')} (${grams(s.remaining_g)})`;
 const trayIndex = (t: Tray) => (t.ams_id === 255 ? 254 : t.ams_id * 4 + t.tray_id);
@@ -20,6 +20,20 @@ function bestTray(f: any, trays: Tray[]) {
   return trayIndex([...pool].sort((a, b) => colorDistance(a.color, f.color) - colorDistance(b.color, f.color))[0]);
 }
 
+/** A date as the value of a date-and-time input, in the browser's time zone. */
+const localInput = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+
+/** Whether a queued job can start now, and if not, what is in the way. */
+function Ready({ job }: { job: any }) {
+  const rs: any[] = job.readiness ?? [];
+  const ready = rs.filter((r) => r.status === 'ready');
+  if (ready.length) return <Badge kind="ok">Ready on {ready.map((r) => r.printer_name).join(', ')}</Badge>;
+  const r = rs.find((x) => x.status === 'filament') ?? rs.find((x) => x.status === 'busy') ?? rs[0];
+  if (!r) return null;
+  if (r.status === 'filament') return <small className="warn-text">{r.printer_name}: {r.issues.join('. ')}.</small>;
+  return <small className="muted">{r.status === 'busy' ? `Waiting for ${r.printer_name} to be free` : `${r.printer_name} is offline`}</small>;
+}
+
 function StartModal({ job, onClose, reload }: { job: any; onClose: () => void; reload: () => void }) {
   const { data: printers } = useData<any[]>('/printers', []);
   const { data: files } = useData<any[]>('/files', []);
@@ -30,6 +44,17 @@ function StartModal({ job, onClose, reload }: { job: any; onClose: () => void; r
   const [opts, setOpts] = useState<any>({ bed_levelling: 1, flow_cali: 0, vibration_cali: 0, timelapse: 0 });
   const [clear, setClear] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [later, setLater] = useState(!!job.start_at);
+  const [at, setAt] = useState(() => localInput(job.start_at ? new Date(job.start_at) : new Date(Date.now() + 3600_000)));
+  const schedule = async () => {
+    setBusy(true);
+    const ok = await attempt(() => put(`/jobs/${job.id}/schedule`, { start_at: new Date(at).toISOString(), printer_id: printerId, options: opts }), 'Scheduled.');
+    setBusy(false);
+    if (ok) {
+      reload();
+      onClose();
+    }
+  };
   useEffect(() => {
     if (!printerId && printers.length === 1) setPrinterId(printers[0].id);
   }, [printers.length]);
@@ -63,9 +88,18 @@ function StartModal({ job, onClose, reload }: { job: any; onClose: () => void; r
           </select>
         </label>
       </div>
-      {printerId && !ready && <div className="notice warn">{s?.online ? 'This printer is busy.' : 'This printer is offline.'}</div>}
+      <div className="fields">
+        <label><span>When</span>
+          <select value={later ? 'later' : 'now'} onChange={(e) => setLater(e.target.value === 'later')} aria-label="When to start">
+            <option value="now">Now</option><option value="later">At a set time</option>
+          </select>
+        </label>
+        {later && <label><span>Start at</span><input type="datetime-local" value={at} min={localInput(new Date())} onChange={(e) => setAt(e.target.value)} /></label>}
+      </div>
+      {later && <div className="notice info">PrintDeck starts this print by itself at that time and picks the slots then. It does not start if the printer is busy or offline, the right filament is not loaded, or another print has run on the printer in the meantime. You get a notification if it is skipped.</div>}
+      {printerId && !ready && !later && <div className="notice warn">{s?.online ? 'This printer is busy.' : 'This printer is offline.'}</div>}
       {plate && <p className="muted">Plate {plate.index} · about {dur(plate.prediction_s)} · {grams(plate.weight_g)} of filament</p>}
-      {filaments.length > 0 && printerId && (
+      {filaments.length > 0 && printerId && !later && (
         <>
           <h4>Filament</h4>
           {filaments.map((f) => {
@@ -94,11 +128,13 @@ function StartModal({ job, onClose, reload }: { job: any; onClose: () => void; r
         { key: 'vibration_cali', label: 'Vibration calibration', type: 'checkbox' },
         { key: 'timelapse', label: 'Record timelapse', type: 'checkbox' },
       ]} />
-      <label className="confirm"><input type="checkbox" checked={clear} onChange={(e) => setClear(e.target.checked)} /> The build plate is clear and the printer is ready.</label>
+      <label className="confirm"><input type="checkbox" checked={clear} onChange={(e) => setClear(e.target.checked)} /> {later ? 'The build plate is clear, and nothing will be put on it before the start time.' : 'The build plate is clear and the printer is ready.'}</label>
       <footer>
         <span className="spacer" />
         <button className="ghost" onClick={onClose}>Cancel</button>
-        <button className="primary" disabled={!ready || !clear || busy || filaments.some((f) => (mapping[f.id] ?? -1) < 0)} onClick={start}>{busy ? 'Uploading…' : 'Start print'}</button>
+        {later
+          ? <button className="primary" disabled={!printerId || !clear || busy || !at} onClick={schedule}>Schedule</button>
+          : <button className="primary" disabled={!ready || !clear || busy || filaments.some((f) => (mapping[f.id] ?? -1) < 0)} onClick={start}>{busy ? 'Uploading…' : 'Start print'}</button>}
       </footer>
     </Modal>
   );
@@ -163,6 +199,7 @@ function JobModal({ job, onClose, reload }: { job: any; onClose: () => void; rel
         {(manual || finished) && <UsageRows rows={rows} setRows={setRows} spools={spools} />}
         <footer>
           {!manual && job.status !== 'printing' && <button type="button" className="danger ghost" onClick={() => confirm('Delete this record? Filament it used is returned to the spools.') && attempt(() => del(`/jobs/${job.id}`).then(reload)).then((ok) => ok && onClose())}>Delete</button>}
+          {!manual && finished && job.file_id && <button type="button" className="ghost" onClick={() => attempt(() => post(`/jobs/${job.id}/reprint`).then(reload), 'Added to the queue.').then((ok) => ok && onClose())}>Print again</button>}
           <span className="spacer" />
           <button type="button" className="ghost" onClick={onClose}>Cancel</button>
           <button className="primary">Save</button>
@@ -179,6 +216,11 @@ function Queue() {
   const [edit, setEdit] = useState<any>(null);
   const key = Object.values(states).map((s) => s.gcode_state).join();
   useEffect(reload, [key, reload]);
+  // Readiness also depends on loaded filament and spool stock, which change without a state change.
+  useEffect(() => {
+    const t = setInterval(reload, 20_000);
+    return () => clearInterval(t);
+  }, [reload]);
   const running = jobs.filter((j) => j.status !== 'queued');
   const queued = jobs.filter((j) => j.status === 'queued');
   const move = (i: number, d: number) => {
@@ -213,7 +255,13 @@ function Queue() {
           <div className="grow">
             <b>{j.name}</b><br />
             <small className="muted">{j.printer_name ?? 'Any printer'} · plate {j.plate}{j.order_number ? ` · order ${j.order_number}` : ''}</small>
+            <div className="ready">
+              {j.start_at && <Badge kind="info">Starts {dayTime(j.start_at)}</Badge>}
+              <Ready job={j} />
+              {j.schedule_note && <small className="bad-text">Not started as scheduled: {j.schedule_note}</small>}
+            </div>
           </div>
+          {j.start_at && <button className="ghost small" onClick={() => attempt(() => del(`/jobs/${j.id}/schedule`).then(reload), 'Schedule removed.')}>Cancel schedule</button>}
           <button className="icon" disabled={i === 0} onClick={() => move(i, -1)} aria-label="Move up">↑</button>
           <button className="icon" disabled={i === queued.length - 1} onClick={() => move(i, 1)} aria-label="Move down">↓</button>
           <button className="ghost" onClick={() => setEdit(j)}>Edit</button>
@@ -265,7 +313,7 @@ function History() {
 }
 
 function Stats() {
-  const { data, loaded } = useData<any>('/stats', { months: [], printers: [] });
+  const { data, loaded } = useData<any>('/stats', { months: [], printers: [], materials: [], files: [], reasons: [] });
   const max = Math.max(1, ...data.months.map((m: any) => m.cost));
   if (loaded && !data.months.length) return <Empty>Statistics appear after the first finished print.</Empty>;
   return (
@@ -288,10 +336,50 @@ function Stats() {
       <h3>By printer</h3>
       <div className="table-wrap">
         <table>
-          <thead><tr><th>Printer</th><th className="num">Prints</th><th className="num">Hours</th><th className="num">Filament</th><th className="num">Total cost</th></tr></thead>
-          <tbody>{data.printers.map((p: any) => <tr key={p.id}><td><b>{p.name}</b></td><td className="num">{p.prints}</td><td className="num">{p.hours.toFixed(1)}</td><td className="num">{grams(p.filament_g)}</td><td className="num">{money(p.cost)}</td></tr>)}</tbody>
+          <thead><tr><th>Printer</th><th className="num">Prints</th><th className="num">Failed</th><th className="num">Cancelled</th><th className="num">Failure rate</th><th className="num">Hours</th><th className="num">Filament</th><th className="num">Total cost</th></tr></thead>
+          <tbody>{data.printers.map((p: any) => <tr key={p.id}><td><b>{p.name}</b></td><td className="num">{p.prints}</td><td className="num">{p.failed}</td><td className="num">{p.cancelled}</td><td className="num">{rate(p.failed, p.prints)}</td><td className="num">{p.hours.toFixed(1)}</td><td className="num">{grams(p.filament_g)}</td><td className="num">{money(p.cost)}</td></tr>)}</tbody>
         </table>
       </div>
+      <Reliability data={data} />
+    </>
+  );
+}
+
+const rate = (failed: number, prints: number) => (prints ? `${Math.round((failed / prints) * 100)}%` : '–');
+
+/** How often prints fail, by material and file, and the most common reasons. */
+function Reliability({ data }: { data: any }) {
+  return (
+    <>
+      <h3>Failures by material</h3>
+      {data.materials.length ? (
+        <div className="table-wrap">
+          <table>
+            <thead><tr><th>Material</th><th className="num">Prints</th><th className="num">Failed</th><th className="num">Failure rate</th></tr></thead>
+            <tbody>{data.materials.map((m: any) => <tr key={m.material}><td><b>{m.material}</b></td><td className="num">{m.prints}</td><td className="num">{m.failed}</td><td className="num">{rate(m.failed, m.prints)}</td></tr>)}</tbody>
+          </table>
+        </div>
+      ) : <p className="muted">Shown once prints have recorded filament use.</p>}
+      <h3>Files that have failed</h3>
+      {data.files.length ? (
+        <div className="table-wrap">
+          <table>
+            <thead><tr><th>Print</th><th className="num">Times printed</th><th className="num">Failed</th><th className="num">Failure rate</th></tr></thead>
+            <tbody>{data.files.map((f: any) => <tr key={f.name}><td><b>{f.name}</b></td><td className="num">{f.prints}</td><td className="num">{f.failed}</td><td className="num">{rate(f.failed, f.prints)}</td></tr>)}</tbody>
+          </table>
+        </div>
+      ) : <p className="muted">No failed prints.</p>}
+      {data.reasons.length > 0 && (
+        <>
+          <h3>Most common failure reasons</h3>
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>Reason</th><th className="num">Times</th><th>Last time</th></tr></thead>
+              <tbody>{data.reasons.map((r: any) => <tr key={r.reason}><td>{r.reason}</td><td className="num">{r.n}</td><td>{dayTime(r.last)}</td></tr>)}</tbody>
+            </table>
+          </div>
+        </>
+      )}
     </>
   );
 }
