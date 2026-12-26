@@ -59,7 +59,7 @@ export interface Tray { ams_id: number; tray_id: number; type: string; color: st
 export interface PState {
   id: number; online: boolean; error: string | null; gcode_state: string; percent: number; remaining_min: number;
   layer: number; total_layers: number; nozzle: number; nozzle_target: number; bed: number; bed_target: number;
-  chamber: number | null; job_name: string; speed_level: number; light: boolean; print_error: number; hms: number;
+  chamber: number | null; job_name: string; speed_level: number; light: boolean; problems: { code: string; text: string; severe: boolean }[];
   ams: { id: number; humidity: string; temp: string; trays: Tray[] }[]; external: Tray | null; tray_now: number;
 }
 let states: Record<number, PState> = {};

@@ -132,7 +132,7 @@ function JobModal({ job, onClose, reload }: { job: any; onClose: () => void; rel
   const manual = !job.id;
   const finished = ['done', 'failed', 'cancelled'].includes(job.status);
   const [v, setV] = useState<any>(job);
-  const [rows, setRows] = useState<any[]>(job.filaments ?? []);
+  const [rows, setRows] = useState<any[]>((job.filaments ?? []).map((f: any) => ({ ...f, grams: Math.round(f.grams * 100) / 100 })));
   const orderOpts = orders.map((o) => ({ value: o.id, label: `${o.number} ${o.title}` }));
   const save = () =>
     attempt(() => (manual ? post('/jobs/manual', { ...v, filaments: rows }) : put(`/jobs/${job.id}`, { ...v, ...(finished ? { filaments: rows } : {}) })).then(reload)).then((ok) => ok && onClose());
@@ -142,6 +142,8 @@ function JobModal({ job, onClose, reload }: { job: any; onClose: () => void; rel
         <dl className="facts">
           <dt>Printer</dt><dd>{job.printer_name ?? '–'}</dd>
           <dt>Finished</dt><dd>{dayTime(job.finished_at)} · {dur(job.duration_s)}</dd>
+          {job.status !== 'done' && <><dt>Stopped at</dt><dd>{Math.round(job.progress)}%{job.end_layer ? ` · layer ${job.end_layer.replace('/', ' of ')}` : ''}</dd></>}
+          {job.fail_reason && <><dt>Reason</dt><dd className="bad-text">{job.fail_reason}</dd></>}
           <dt>Cost</dt><dd>{money(job.total_cost)} <small className="muted">(filament {money(job.filament_cost)}, electricity {money(job.energy_cost)}, machine {money(job.machine_cost)})</small></dd>
           <dt>Usage from</dt><dd>{{ slicer: job.source === 'external' ? 'Slicer estimate, read from the printer' : 'Slicer estimate', ams: 'AMS reading', manual: 'Entered by hand' }[job.usage_source as string] ?? 'Not recorded: add it below'}</dd>
         </dl>
@@ -244,7 +246,7 @@ function History() {
             <tbody>
               {jobs.map((j) => (
                 <tr key={j.id} className="click" onClick={() => setEdit(j)}>
-                  <td><b>{j.name}</b>{j.order_number && <small className="muted"> · {j.order_number}</small>}</td>
+                  <td><b>{j.name}</b>{j.order_number && <small className="muted"> · {j.order_number}</small>}{j.fail_reason && <><br /><small className="bad-text reason">{j.fail_reason}</small></>}</td>
                   <td>{j.printer_name}</td>
                   <td>{dayTime(j.finished_at)}</td>
                   <td className="num">{dur(j.duration_s)}</td>

@@ -5,6 +5,8 @@ import { EventEmitter } from 'node:events';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { all } from './db.ts';
+import { problemsOf } from './errors.ts';
+import type { Problem } from './errors.ts';
 
 const MQTT_PORT = Number(process.env.BAMBU_MQTT_PORT || 8883);
 const FTP_PORT = Number(process.env.BAMBU_FTP_PORT || 990);
@@ -19,7 +21,7 @@ export interface PrinterState {
   id: number; online: boolean; error: string | null; updated: number;
   gcode_state: string; percent: number; remaining_min: number; layer: number; total_layers: number;
   nozzle: number; nozzle_target: number; bed: number; bed_target: number; chamber: number | null;
-  job_name: string; speed_level: number; light: boolean; print_error: number; hms: number;
+  job_name: string; speed_level: number; light: boolean; problems: Problem[];
   ams: { id: number; humidity: string; temp: string; trays: Tray[] }[]; external: Tray | null; tray_now: number;
 }
 
@@ -211,8 +213,7 @@ export class PrinterConn extends EventEmitter {
       job_name: r.subtask_name || r.gcode_file || '',
       speed_level: num(r.spd_lvl, 2),
       light: (r.lights_report ?? []).some((l: any) => l.node === 'chamber_light' && l.mode === 'on'),
-      print_error: num(r.print_error),
-      hms: (r.hms ?? []).length,
+      problems: problemsOf(r),
       ams,
       external: r.vt_tray ? toTray({ ...r.vt_tray, id: 254 }, 255) : null,
       tray_now: num(r.ams?.tray_now, 255),

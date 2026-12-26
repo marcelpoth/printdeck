@@ -56,6 +56,8 @@ aedes.on('publish', (packet: any, client: any) => {
   const p = msg.print;
   if (msg.pushing?.command === 'pushall') return push();
   if (msg.system?.command === 'ledctrl') st.lights_report = [{ node: msg.system.led_node, mode: msg.system.led_mode }];
+  // Development only: {"print":{"command":"mock_fail"}} makes the running print fail with "AMS filament ran out".
+  if (p?.command === 'mock_fail' && st.gcode_state === 'RUNNING') Object.assign(st, { gcode_state: 'FAILED', print_error: 0x07008011, hms: [{ attr: 0x07008000, code: 0x00020011 }], nozzle_target_temper: 0, bed_target_temper: 0 });
   if (p?.command === 'print_speed') st.spd_lvl = Number(p.param);
   if (p?.command === 'pause' && st.gcode_state === 'RUNNING') st.gcode_state = 'PAUSE';
   if (p?.command === 'resume' && st.gcode_state === 'PAUSE') st.gcode_state = 'RUNNING';
@@ -69,7 +71,7 @@ aedes.on('publish', (packet: any, client: any) => {
       console.log('Starting print', file, 'plate', p.param, 'ams_mapping', JSON.stringify(p.ams_mapping));
       elapsed = 0;
       activeTray = (p.ams_mapping ?? []).find((m: number) => m >= 0 && m < 16) ?? 0;
-      Object.assign(st, { ams_mapping: p.ams_mapping, plate_idx: Number(/plate_(\d+)/.exec(p.param || '')?.[1] || 1), gcode_state: 'PREPARE', subtask_name: p.subtask_name, gcode_file: file, mc_percent: 0, layer_num: 0, total_layer_num: 120, print_error: 0, nozzle_target_temper: 220, bed_target_temper: 55, mc_remaining_time: Math.ceil(PRINT_SECONDS / 60) });
+      Object.assign(st, { ams_mapping: p.ams_mapping, plate_idx: Number(/plate_(\d+)/.exec(p.param || '')?.[1] || 1), gcode_state: 'PREPARE', subtask_name: p.subtask_name, gcode_file: file, mc_percent: 0, layer_num: 0, total_layer_num: 120, print_error: 0, hms: [], nozzle_target_temper: 220, bed_target_temper: 55, mc_remaining_time: Math.ceil(PRINT_SECONDS / 60) });
       st.ams.tray_now = String(activeTray);
     }
   }
