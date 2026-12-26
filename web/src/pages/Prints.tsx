@@ -227,6 +227,12 @@ function Queue() {
 function History() {
   const { data: jobs, reload, loaded } = useData<any[]>('/jobs?view=history', []);
   const [edit, setEdit] = useState<any>(null);
+  // Refresh when a printer changes state, so a print that just ended shows up.
+  const key = Object.values(usePrinterStates()).map((s) => s.gcode_state).join();
+  useEffect(() => {
+    const t = setTimeout(reload, 500);
+    return () => clearTimeout(t);
+  }, [key, reload]);
   return (
     <>
       <div className="row"><span className="muted">{jobs.length} prints</span><button onClick={() => setEdit({ status: 'done', duration_min: 60, filaments: [] })}>Log a print by hand</button></div>

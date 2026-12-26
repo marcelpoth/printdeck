@@ -44,7 +44,7 @@ let elapsed = 0;
 let activeTray = 0;
 
 const am: any = aedesModule;
-const aedes: any = await (am.createBroker ?? am.default.createBroker)();
+const aedes: any = await am.Aedes.createBroker();
 aedes.authenticate = (_c: any, user: any, pass: any, cb: any) => cb(null, user === 'bblp' && pass?.toString() === CODE);
 const report = (body: any) => aedes.publish({ cmd: 'publish', topic: `device/${SERIAL}/report`, payload: Buffer.from(JSON.stringify(body)), qos: 0, retain: false, dup: false }, () => {});
 const push = () => report({ print: { ...st, command: 'push_status', msg: 0 } });
