@@ -42,6 +42,7 @@ and Settings → Device), then add the printer under Printers.
 - Monitoring works with LAN access enabled.
 - **Control** (pause, stop, starting prints) on current firmware needs **LAN Only Mode** with **Developer Mode** turned on.
   Without it the printer ignores commands from third-party software.
+- The printer shows its camera to one app at a time. If the camera view is open in Bambu Studio, OrcaSlicer or Bambu Handy, PrintDeck gets no picture until you close it there.
 - TrueNAS must be able to reach the printer on ports 8883 (status), 990 (file upload) and 6000 or 322 (camera).
 
 ## Printing from the app

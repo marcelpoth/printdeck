@@ -43,7 +43,7 @@ class Camera {
     const port = Number(process.env.BAMBU_CAMERA_PORT || 6000);
     const s = tls.connect({ host: this.row.ip, port, rejectUnauthorized: false });
     this.socket = s;
-    s.setTimeout(10_000, () => !connected && this.stop(`No answer from the printer's camera port (${port}). Check that TrueNAS can reach the printer on that port.`));
+    s.setTimeout(10_000, () => !connected && this.stop(`No answer from the printer's camera. It shows its camera to one app at a time: close the camera view in Bambu Studio, OrcaSlicer or Bambu Handy. If none is open, check that TrueNAS can reach the printer on port ${port}.`));
     let buf = Buffer.alloc(0);
     let connected = false;
     s.on('secureConnect', () => {
@@ -63,7 +63,7 @@ class Camera {
     });
     s.on('error', (e: any) => this.stop(connected ? `Camera connection error: ${e.message}` : `Could not connect to the printer's camera port (${port}): ${e.code || e.message}`));
     s.on('close', () =>
-      this.stop(this.frame ? 'The printer closed the camera connection.' : this.problem || 'The printer refused the camera connection. Check the access code, and that LAN Mode Liveview is turned on in the printer settings.'),
+      this.stop(this.frame ? 'The printer closed the camera connection.' : this.problem || 'The printer refused the camera connection. Close the camera view in other apps (Bambu Studio, OrcaSlicer, Bambu Handy), and check the access code.'),
     );
   }
 
