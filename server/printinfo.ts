@@ -9,7 +9,7 @@ import type { PrinterConn } from './bambu.ts';
 const MAX_3MF_BYTES = 400 * 1024 * 1024;
 const TMP_DIR = path.join(DATA_DIR, 'tmp');
 
-export interface PrintInfo { plate: Plate; thumbnail: Buffer | null }
+export interface PrintInfo { plate: Plate; thumbnail: Buffer | null; file?: { path: string; name: string } }
 
 async function toBuffer(ftp: any, remote: string): Promise<Buffer> {
   const chunks: Buffer[] = [];
@@ -41,15 +41,17 @@ export async function fetchPrintInfo(conn: PrinterConn): Promise<PrintInfo | nul
         if (size < 0 || size > MAX_3MF_BYTES) continue;
         fs.mkdirSync(TMP_DIR, { recursive: true });
         const tmp = path.join(TMP_DIR, `print-${conn.row.id}-${Date.now()}.3mf`);
+        let keep = false;
         try {
           await ftp.downloadTo(tmp, remote);
           const info = await parse3mf(tmp, plateIdx || undefined);
           const plate = pick(info.plates);
-          if (plate) return { plate, thumbnail: info.thumbnail };
+          // The caller takes the file into the library, so the print can be queued again later.
+          if (plate) return ((keep = true), { plate, thumbnail: info.thumbnail, file: { path: tmp, name: path.basename(name) } });
         } catch {
           // not there, still being written, or not a readable 3mf: try the next place
         } finally {
-          fs.rmSync(tmp, { force: true });
+          if (!keep) fs.rmSync(tmp, { force: true });
         }
       }
     }

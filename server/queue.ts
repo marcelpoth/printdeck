@@ -14,10 +14,22 @@ const spoolLabel = (sp: any) => [sp.brand, sp.material, sp.color_name].filter(Bo
 // How far a loaded colour may be from the sliced one (sum of red, green and blue differences) and still count as the same.
 const COLOUR_TOLERANCE = 96;
 
+/** The spool in stock that fits a sliced filament: right material and colour, enough left; the most used one first. */
+function spoolToFetch(f: any, printerId: number): string {
+  const fits = all('SELECT s.*, p.name printer_name FROM spools s LEFT JOIN printers p ON p.id = s.printer_id WHERE s.archived = 0 AND upper(s.material) = upper(?) AND s.remaining_g >= ? ORDER BY s.remaining_g', f.type, f.used_g)
+    .filter((sp) => colorDistance(sp.color_hex || '', f.color) <= COLOUR_TOLERANCE && sp.printer_id !== printerId);
+  const sp = fits.find((x) => x.printer_id == null) ?? fits[0];
+  if (!sp) return `No ${f.type} spool in this colour with ${Math.round(f.used_g)} g left is in stock`;
+  const where = sp.printer_id != null ? `it is loaded in ${sp.printer_name}` : sp.location ? `stored in ${sp.location}` : 'no storage location saved';
+  return `Load ${spoolLabel(sp)} (${Math.round(sp.remaining_g)} g left, ${where})`;
+}
+
 export interface Readiness {
   printer_id: number; printer_name: string;
   status: 'ready' | 'busy' | 'offline' | 'filament';
   issues: string[]; mapping: number[];
+  /** Which spool to fetch to fix a filament issue. */
+  fetch: string[];
 }
 
 /** Whether a queued job could start on a printer right now: printer free, right filament loaded, enough of it left. */
@@ -29,6 +41,7 @@ export function readinessOn(job: any, printer: any): Readiness {
     // not connected
   }
   const issues: string[] = [];
+  const fetch: string[] = [];
   const mapping: number[] = [];
   if (s?.online) {
     const loaded = traysOf(s).filter((t) => t.type);
@@ -37,19 +50,21 @@ export function readinessOn(job: any, printer: any): Readiness {
         .filter((t) => t.type.toUpperCase() === String(f.type).toUpperCase())
         .sort((a, b) => colorDistance(a.color, f.color) - colorDistance(b.color, f.color))[0];
       mapping[f.id - 1] = best ? slotIndex(best) : -1;
+      const before = issues.length;
       if (!best) issues.push(`No ${f.type} is loaded`);
       else if (colorDistance(best.color, f.color) > COLOUR_TOLERANCE) issues.push(`${f.type} is loaded, but not in the colour the file was sliced for`);
       else {
         const spool = spoolInSlot(printer.id, best.ams_id, best.tray_id);
         if (spool && spool.remaining_g < f.used_g) issues.push(`Only ${Math.round(spool.remaining_g)} g left of ${spoolLabel(spool)} in ${slotName(best)}; this print needs ${Math.round(f.used_g)} g`);
       }
+      if (issues.length > before) fetch.push(spoolToFetch(f, printer.id));
     }
   }
   const busy = !!s && (ACTIVE_STATES.includes(s.gcode_state) || !!get("SELECT 1 FROM jobs WHERE printer_id = ? AND status IN ('starting', 'printing')", printer.id));
   return {
     printer_id: printer.id, printer_name: printer.name,
     status: !s?.online ? 'offline' : busy ? 'busy' : issues.length ? 'filament' : 'ready',
-    issues, mapping: Array.from(mapping, (m) => m ?? -1),
+    issues, fetch, mapping: Array.from(mapping, (m) => m ?? -1),
   };
 }
 
@@ -84,7 +99,7 @@ const sending = new Set<number>();
 
 /**
  * Starts queued jobs whose scheduled time has come. A job is only started when nothing suggests the build plate
- * could be occupied: the printer is free and no other print has run on it since the schedule was set.
+ * could be occupied: the printer is free and no print has finished on it without the plate being marked clear.
  * Otherwise the schedule is dropped, with the reason saved on the job and sent as a notification.
  */
 export async function runSchedule() {
@@ -94,11 +109,10 @@ export async function runSchedule() {
       run('UPDATE jobs SET start_at = NULL, schedule_note = ? WHERE id = ?', why, job.id);
       notify('failed', `Scheduled print not started: ${job.name}`, why);
     };
-    const printer = job.printer_id ? get('SELECT id, name FROM printers WHERE id = ?', job.printer_id) : null;
+    const printer = job.printer_id ? get('SELECT id, name, plate_clear FROM printers WHERE id = ?', job.printer_id) : null;
     if (!printer) { hold('The printer it was scheduled on no longer exists.'); continue; }
-    const since = job.scheduled_at ?? job.start_at;
-    if (get("SELECT 1 FROM jobs WHERE printer_id = ? AND id != ? AND (status IN ('starting', 'printing') OR finished_at > ? OR started_at > ?)", printer.id, job.id, since, since)) {
-      hold(`Another print ran on ${printer.name} after this was scheduled, so the build plate may not be clear.`);
+    if (!printer.plate_clear) {
+      hold(`A print finished on ${printer.name} and the build plate has not been marked clear.`);
       continue;
     }
     const r = readinessOn(job, printer);

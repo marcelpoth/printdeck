@@ -5,6 +5,8 @@ import { ACTIVE_STATES } from './bambu.ts';
 import type { PrinterConn, PrinterState, Tray } from './bambu.ts';
 import { fetchPrintInfo } from './printinfo.ts';
 import { notify } from './notify.ts';
+import { adoptFile } from './library.ts';
+import { clearLink, syncOrder } from './flow.ts';
 import { problemText, wasCancelled } from './errors.ts';
 import type { Problem } from './errors.ts';
 
@@ -103,8 +105,10 @@ async function attachPrintInfo(jobId: number, conn: PrinterConn) {
         thumb = path.join(THUMBS_DIR, `job-${jobId}.png`);
         fs.writeFileSync(thumb, info.thumbnail);
       }
+      // Keep the sliced file in the library, so this print can be queued again from PrintDeck.
+      const fileId = info.file ? await adoptFile(info.file.path, info.file.name).catch(() => null) : null;
       const reported = Array.isArray(conn.raw.ams_mapping) ? JSON.stringify(conn.raw.ams_mapping.map(Number)) : null;
-      run('UPDATE jobs SET plate_info = ?, thumb = ?, plate = ?, ams_mapping = COALESCE(ams_mapping, ?) WHERE id = ?', JSON.stringify(info.plate), thumb, info.plate.index, reported, jobId);
+      run('UPDATE jobs SET plate_info = ?, thumb = ?, plate = ?, ams_mapping = COALESCE(ams_mapping, ?), file_id = COALESCE(file_id, ?) WHERE id = ?', JSON.stringify(info.plate), thumb, info.plate.index, reported, fileId, jobId);
       return;
     } catch (e: any) {
       if (attempt === 5) console.warn(`Could not read print data from "${conn.row.name}": ${e.message}`);
@@ -155,10 +159,11 @@ export function finalizeJob(job: any, status: string, s: PrinterState | null, no
   const duration = Math.max(0, (Date.now() - started) / 1000);
   const fraction = status === 'done' ? 1 : Math.min(1, Math.max(0, (s?.percent ?? job.progress) / 100));
   run(
-    'UPDATE jobs SET status = ?, finished_at = ?, duration_s = ?, progress = ? WHERE id = ?',
+    'UPDATE jobs SET status = ?, finished_at = ?, duration_s = ?, progress = ?, reviewed = 0 WHERE id = ?',
     status, now(), duration, status === 'done' ? 100 : fraction * 100, job.id,
   );
-  if (job.printer_id) run('UPDATE printers SET print_hours = print_hours + ? WHERE id = ?', duration / 3600, job.printer_id);
+  // Whatever was printed is still on the plate until someone says it has been removed.
+  if (job.printer_id) run('UPDATE printers SET print_hours = print_hours + ?, plate_clear = 0 WHERE id = ?', duration / 3600, job.printer_id);
   const est = estimateUsage(job, s, fraction);
   const before = all('SELECT id, remaining_g FROM spools WHERE archived = 0');
   setJobFilaments(job.id, est.usage, est.source);
@@ -167,8 +172,14 @@ export function finalizeJob(job: any, status: string, s: PrinterState | null, no
   const where = printer ? ` on ${printer}` : '';
   const mins = Math.round(duration / 60);
   const took = mins >= 60 ? `${Math.floor(mins / 60)} h ${mins % 60} min` : `${mins} min`;
-  if (status === 'done') notify('done', `Print finished: ${job.name}`, `"${job.name}" finished${where} after ${took}.`);
-  else notify('failed', `Print ${status}: ${job.name}`, `"${job.name}" ${status === 'failed' ? 'failed' : 'was stopped'}${where} at ${Math.round(fraction * 100)}% after ${took}.${note ? ' ' + note : ''}`);
+  syncOrder(job.order_id);
+  // The notification links to the page where the plate is marked clear, which can start the next job.
+  const url = job.printer_id ? clearLink(job.printer_id) : undefined;
+  const next = url ? get("SELECT name FROM jobs WHERE status = 'queued' AND start_at IS NULL AND (printer_id IS NULL OR printer_id = ?) ORDER BY position, id LIMIT 1", job.printer_id)?.name : null;
+  const link = url ? { label: 'Plate is clear', url } : undefined;
+  const after = next ? ` Next in the queue: "${next}".` : '';
+  if (status === 'done') notify('done', `Print finished: ${job.name}`, `"${job.name}" finished${where} after ${took}.${after}`, link);
+  else notify('failed', `Print ${status}: ${job.name}`, `"${job.name}" ${status === 'failed' ? 'failed' : 'was stopped'}${where} at ${Math.round(fraction * 100)}% after ${took}.${note ? ' ' + note : ''}${after}`, link);
   for (const b of before) {
     const sp = get('SELECT * FROM spools WHERE id = ?', b.id);
     if (sp && b.remaining_g > sp.low_g && sp.remaining_g <= sp.low_g) {
@@ -196,6 +207,7 @@ export function trackState(conn: PrinterConn) {
     } else if (job.status === 'starting') {
       cancelRequested.delete(id);
       run("UPDATE jobs SET status = 'printing', started_at = ?, ams_snapshot = ?, progress = 0 WHERE id = ?", now(), snapshot(s), job.id);
+      syncOrder(job.order_id);
     } else {
       if (Math.round(job.progress) !== Math.round(s.percent)) run('UPDATE jobs SET progress = ? WHERE id = ?', s.percent, job.id);
       // After a restart of the app mid-print, try again to read the print's data.

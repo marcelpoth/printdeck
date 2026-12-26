@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useData, usePrinterStates, post, put, del, attempt, notify, money, grams, dur, dayTime, slotName, isActive } from '../api';
+import { api, useData, usePrinterStates, post, put, del, attempt, notify, money, grams, dur, dayTime, slotName, isActive } from '../api';
 import type { Tray } from '../api';
 import { Badge, Bar, Empty, Fields, Modal, PageHead, Status, Swatch, Tabs } from '../ui';
 
@@ -161,7 +161,7 @@ function UsageRows({ rows, setRows, spools }: { rows: any[]; setRows: (r: any[])
   );
 }
 
-function JobModal({ job, onClose, reload }: { job: any; onClose: () => void; reload: () => void }) {
+export function JobModal({ job, onClose, reload }: { job: any; onClose: () => void; reload: () => void }) {
   const { data: spools } = useData<any[]>('/spools', []);
   const { data: orders } = useData<any[]>('/orders', []);
   const { data: printers } = useData<any[]>('/printers', []);
@@ -174,6 +174,7 @@ function JobModal({ job, onClose, reload }: { job: any; onClose: () => void; rel
     attempt(() => (manual ? post('/jobs/manual', { ...v, filaments: rows }) : put(`/jobs/${job.id}`, { ...v, ...(finished ? { filaments: rows } : {}) })).then(reload)).then((ok) => ok && onClose());
   return (
     <Modal title={manual ? 'Log a print' : job.name} onClose={onClose}>
+      {!manual && finished && !job.reviewed && <div className="notice info">Check that the result and the filament used are right, link an order if it belongs to one, then save.</div>}
       {!manual && finished && (
         <dl className="facts">
           <dt>Printer</dt><dd>{job.printer_name ?? '–'}</dd>
@@ -193,6 +194,7 @@ function JobModal({ job, onClose, reload }: { job: any; onClose: () => void; rel
             { key: 'duration_min', label: 'Duration (minutes)', type: 'number' as const },
             { key: 'finished_at', label: 'Date', type: 'date' as const },
           ] : []),
+          ...(!manual && finished ? [{ key: 'status', label: 'Result', type: 'select' as const, required: true, options: [{ value: 'done', label: 'Done' }, { value: 'failed', label: 'Failed' }, { value: 'cancelled', label: 'Cancelled' }] }] : []),
           { key: 'order_id', label: 'Order', type: 'select', options: orderOpts },
           { key: 'notes', label: 'Notes', type: 'textarea' },
         ]} />
@@ -209,13 +211,17 @@ function JobModal({ job, onClose, reload }: { job: any; onClose: () => void; rel
   );
 }
 
-function Queue() {
+function Queue({ openId }: { openId?: number }) {
   const { data: jobs, reload, loaded } = useData<any[]>('/jobs', []);
   const states = usePrinterStates();
   const [start, setStart] = useState<any>(null);
   const [edit, setEdit] = useState<any>(null);
   const key = Object.values(states).map((s) => s.gcode_state).join();
   useEffect(reload, [key, reload]);
+  // Opened from search: show that print.
+  useEffect(() => {
+    if (openId) api(`/jobs/${openId}`).then(setEdit).catch(() => notify('That print no longer exists.', 'error'));
+  }, [openId]);
   // Readiness also depends on loaded filament and spool stock, which change without a state change.
   useEffect(() => {
     const t = setInterval(reload, 20_000);
@@ -258,6 +264,7 @@ function Queue() {
             <div className="ready">
               {j.start_at && <Badge kind="info">Starts {dayTime(j.start_at)}</Badge>}
               <Ready job={j} />
+              {(j.readiness ?? []).filter((r: any) => r.status === 'filament').slice(0, 1).flatMap((r: any) => r.fetch).map((f: string) => <small key={f} className="muted">→ {f}.</small>)}
               {j.schedule_note && <small className="bad-text">Not started as scheduled: {j.schedule_note}</small>}
             </div>
           </div>
@@ -274,9 +281,12 @@ function Queue() {
   );
 }
 
-function History() {
-  const { data: jobs, reload, loaded } = useData<any[]>('/jobs?view=history', []);
+function History({ onlyReview }: { onlyReview?: boolean }) {
+  const { data: all, reload, loaded } = useData<any[]>('/jobs?view=history', []);
   const [edit, setEdit] = useState<any>(null);
+  const [review, setReview] = useState(!!onlyReview);
+  const toReview = all.filter((j) => !j.reviewed);
+  const jobs = review ? toReview : all;
   // Refresh when a printer changes state, so a print that just ended shows up.
   const key = Object.values(usePrinterStates()).map((s) => s.gcode_state).join();
   useEffect(() => {
@@ -285,8 +295,10 @@ function History() {
   }, [key, reload]);
   return (
     <>
-      <div className="row"><span className="muted">{jobs.length} prints</span><button onClick={() => setEdit({ status: 'done', duration_min: 60, filaments: [] })}>Log a print by hand</button></div>
-      {loaded && !jobs.length && <Empty>No finished prints yet. Prints are recorded automatically while PrintDeck is connected to a printer, however they were started.</Empty>}
+      <div className="row"><span className="muted">{jobs.length} print{jobs.length === 1 ? '' : 's'}
+        {toReview.length > 0 && <>{' · '}<label className="inline"><input type="checkbox" checked={review} onChange={(e) => setReview(e.target.checked)} /> Only the {toReview.length} to check</label></>}</span><button onClick={() => setEdit({ status: 'done', duration_min: 60, filaments: [] })}>Log a print by hand</button></div>
+      {loaded && review && !jobs.length && <Empty>Every finished print has been checked.</Empty>}
+      {loaded && !all.length && <Empty>No finished prints yet. Prints are recorded automatically while PrintDeck is connected to a printer, however they were started.</Empty>}
       {jobs.length > 0 && (
         <div className="table-wrap">
           <table>
@@ -300,7 +312,7 @@ function History() {
                   <td className="num">{dur(j.duration_s)}</td>
                   <td className="num">{j.usage_source ? grams(j.filament_g) : <span className="muted">add</span>}</td>
                   <td className="num">{money(j.total_cost)}</td>
-                  <td><Status value={j.status} /></td>
+                  <td><Status value={j.status} />{!j.reviewed && <Badge kind="info">Check</Badge>}</td>
                 </tr>
               ))}
             </tbody>
@@ -384,13 +396,13 @@ function Reliability({ data }: { data: any }) {
   );
 }
 
-export function Prints() {
-  const [tab, setTab] = useState('queue');
+export function Prints({ view, id }: { view?: string; id?: number }) {
+  const [tab, setTab] = useState(view === 'history' || view === 'review' ? 'history' : view === 'stats' ? 'stats' : 'queue');
   return (
     <>
       <PageHead title="Prints" />
       <Tabs value={tab} onChange={setTab} tabs={[['queue', 'Queue'], ['history', 'History'], ['stats', 'Costs and statistics']]} />
-      {tab === 'queue' ? <Queue /> : tab === 'history' ? <History /> : <Stats />}
+      {tab === 'queue' ? <Queue openId={view === 'job' ? id : undefined} /> : tab === 'history' ? <History onlyReview={view === 'review'} /> : <Stats />}
     </>
   );
 }
