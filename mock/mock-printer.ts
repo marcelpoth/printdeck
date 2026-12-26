@@ -69,7 +69,7 @@ aedes.on('publish', (packet: any, client: any) => {
       console.log('Starting print', file, 'plate', p.param, 'ams_mapping', JSON.stringify(p.ams_mapping));
       elapsed = 0;
       activeTray = (p.ams_mapping ?? []).find((m: number) => m >= 0 && m < 16) ?? 0;
-      Object.assign(st, { gcode_state: 'PREPARE', subtask_name: p.subtask_name, gcode_file: file, mc_percent: 0, layer_num: 0, total_layer_num: 120, print_error: 0, nozzle_target_temper: 220, bed_target_temper: 55, mc_remaining_time: Math.ceil(PRINT_SECONDS / 60) });
+      Object.assign(st, { ams_mapping: p.ams_mapping, plate_idx: Number(/plate_(\d+)/.exec(p.param || '')?.[1] || 1), gcode_state: 'PREPARE', subtask_name: p.subtask_name, gcode_file: file, mc_percent: 0, layer_num: 0, total_layer_num: 120, print_error: 0, nozzle_target_temper: 220, bed_target_temper: 55, mc_remaining_time: Math.ceil(PRINT_SECONDS / 60) });
       st.ams.tray_now = String(activeTray);
     }
   }
@@ -123,6 +123,20 @@ tls.createServer(creds, (sock) => {
         case 'PBSZ': case 'PROT': case 'TYPE': case 'STRU': case 'CWD': say('200 OK'); break;
         case 'SYST': say('215 UNIX'); break;
         case 'PWD': say('257 "/"'); break;
+        case 'SIZE': {
+          const f = path.join(dir, 'sdcard', path.basename(arg));
+          say(authed && fs.existsSync(f) ? `213 ${fs.statSync(f).size}` : '550 No such file');
+          break;
+        }
+        case 'RETR': {
+          const f = path.join(dir, 'sdcard', path.basename(arg));
+          if (!authed || !data || !fs.existsSync(f)) { say('550 No such file'); break; }
+          say('150 Sending');
+          const ds = await data;
+          fs.createReadStream(f).pipe(ds);
+          ds.on('close', () => { say('226 Transfer complete'); pasv?.close(); });
+          break;
+        }
         case 'FEAT': say('211 No features'); break;
         case 'QUIT': say('221 Bye'); sock.end(); break;
         case 'PASV': {

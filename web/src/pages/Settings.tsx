@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useData, put, post, attempt, setCurrency } from '../api';
+import { useData, put, post, attempt, notify, setCurrency } from '../api';
 import { Fields, PageHead } from '../ui';
 
 export function Settings() {
@@ -29,6 +29,35 @@ export function Settings() {
           ]} />
           <footer><span className="spacer" /><button className="primary">Save</button></footer>
         </form>
+      </section>
+      <section className="panel narrow">
+        <h3>Notifications</h3>
+        <p className="muted">Fill in the channels you want. Leave the others empty.</p>
+        <form onSubmit={async (e) => {
+          e.preventDefault();
+          if (await attempt(() => put('/settings', v).then((s) => setV({ ...s, smtp_pass: '' })), 'Saved.')) setV((x: any) => ({ ...x, smtp_pass: '' }));
+        }}>
+          <Fields values={{ ...v, notify_done: v.notify_done === '1' || v.notify_done === 1, notify_failed: v.notify_failed === '1' || v.notify_failed === 1, notify_low: v.notify_low === '1' || v.notify_low === 1 }}
+            onChange={(n) => setV({ ...n, notify_done: n.notify_done ? '1' : '0', notify_failed: n.notify_failed ? '1' : '0', notify_low: n.notify_low ? '1' : '0' })} fields={[
+            { key: 'notify_done', label: 'When a print finishes', type: 'checkbox' },
+            { key: 'notify_failed', label: 'When a print fails or is stopped', type: 'checkbox' },
+            { key: 'notify_low', label: 'When a spool runs low', type: 'checkbox' },
+            { key: 'notify_ntfy_url', label: 'Phone push (ntfy topic address)', full: true, placeholder: 'https://ntfy.sh/your-private-topic-name', hint: 'Install the free ntfy app, subscribe to a topic with a name nobody could guess, and enter its address here.' },
+            { key: 'notify_discord_url', label: 'Discord webhook address', full: true, placeholder: 'https://discord.com/api/webhooks/…', hint: 'In Discord: channel settings → Integrations → Webhooks.' },
+            { key: 'notify_webhook_url', label: 'Other webhook address', full: true, hint: 'Receives a JSON POST with event, title and message. Works with Home Assistant and similar.' },
+            { key: 'notify_email_to', label: 'Email to', placeholder: 'you@example.com' },
+            { key: 'smtp_from', label: 'Email from', placeholder: 'Defaults to the user name' },
+            { key: 'smtp_host', label: 'Mail server (SMTP)', placeholder: 'smtp.office365.com' },
+            { key: 'smtp_port', label: 'Port', type: 'number', step: '1', placeholder: '587' },
+            { key: 'smtp_user', label: 'Mail user name' },
+            { key: 'smtp_pass', label: 'Mail password', type: 'password', placeholder: v.smtp_pass_set ? 'Saved. Type to replace it.' : '' },
+          ]} />
+          <footer>
+            <button type="button" className="ghost" onClick={() => attempt(() => post('/notify/test').then((r) => notify(`Test sent via ${r.sent.join(', ')}.`)))}>Send a test</button>
+            <span className="spacer" /><button className="primary">Save</button>
+          </footer>
+        </form>
+        <p className="muted">Save before sending a test. Phone push and Discord need the app to reach the internet.</p>
       </section>
       <section className="panel narrow">
         <h3>Password</h3>

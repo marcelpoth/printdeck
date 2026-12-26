@@ -104,6 +104,16 @@ CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
 CREATE INDEX IF NOT EXISTS idx_jobs_printer ON jobs(printer_id);
 `);
 
+/** Adds a column to an existing database when upgrading from an older version. */
+function addColumn(table: string, column: string, definition: string) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as any[];
+  if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
+addColumn('jobs', 'thumb', 'TEXT');
+addColumn('jobs', 'plate_info', 'TEXT');
+addColumn('spools', 'buy_url', 'TEXT');
+addColumn('spools', 'no_reorder', 'INTEGER NOT NULL DEFAULT 0');
+
 const clean = (p: any[]) => p.map((v) => (v === undefined ? null : typeof v === 'boolean' ? (v ? 1 : 0) : v));
 export const all = (sql: string, ...p: any[]): any[] => db.prepare(sql).all(...clean(p)) as any[];
 export const get = (sql: string, ...p: any[]): any => db.prepare(sql).get(...clean(p));
@@ -126,6 +136,9 @@ const DEFAULTS: Record<string, string> = {
   kwh_price: '1.50',
   vat_rate: '25',
   markup_pct: '50',
+  notify_done: '1',
+  notify_failed: '1',
+  notify_low: '1',
 };
 export function getSettings(): Record<string, string> {
   const out = { ...DEFAULTS };

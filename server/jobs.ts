@@ -1,6 +1,10 @@
-import { all, get, run, tx, getSetting } from './db.ts';
+import fs from 'node:fs';
+import path from 'node:path';
+import { all, get, run, tx, getSetting, THUMBS_DIR } from './db.ts';
 import { ACTIVE_STATES } from './bambu.ts';
-import type { PrinterConn, PrinterState } from './bambu.ts';
+import type { PrinterConn, PrinterState, Tray } from './bambu.ts';
+import { fetchPrintInfo } from './printinfo.ts';
+import { notify } from './notify.ts';
 
 const cancelRequested = new Set<number>();
 export const requestCancel = (printerId: number) => cancelRequested.add(printerId);
@@ -48,13 +52,67 @@ export function recalcCosts(jobId: number) {
   run('UPDATE jobs SET filament_g = ?, filament_cost = ?, energy_cost = ?, machine_cost = ?, total_cost = ? WHERE id = ?', f.g, f.c, energy, machine, f.c + energy + machine, jobId);
 }
 
+/** The slicer's data for the plate a job printed: from the library file, or fetched from the printer. */
+function jobPlate(job: any): any {
+  if (job.plate_info) return JSON.parse(job.plate_info);
+  if (!job.file_id) return null;
+  const file = get('SELECT plates FROM files WHERE id = ?', job.file_id);
+  return (JSON.parse(file?.plates || '[]') as any[]).find((p) => p.index === job.plate) ?? null;
+}
+
+function colorDistance(a: string, b: string) {
+  const rgb = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) || 0);
+  const [x, y] = [rgb(a), rgb(b)];
+  return Math.abs(x[0] - y[0]) + Math.abs(x[1] - y[1]) + Math.abs(x[2] - y[2]);
+}
+/** When the printer did not report which slot each filament came from: same material, closest colour. */
+function guessMapping(filaments: any[], s: PrinterState): number[] {
+  const trays: Tray[] = [...s.ams.flatMap((a) => a.trays), ...(s.external ? [s.external] : [])].filter((t) => t.type);
+  const mapping: number[] = [];
+  for (const f of filaments) {
+    const same = trays.filter((t) => t.type.toUpperCase() === String(f.type).toUpperCase());
+    const best = [...(same.length ? same : trays)].sort((a, b) => colorDistance(a.color, f.color) - colorDistance(b.color, f.color))[0];
+    mapping[f.id - 1] = !best ? -1 : best.ams_id === 255 ? 254 : best.ams_id * 4 + best.tray_id;
+  }
+  return Array.from(mapping, (m) => m ?? -1);
+}
+
+const fetching = new Set<number>();
+/**
+ * For a print started outside PrintDeck: reads the slicer's data from the printer in the background,
+ * so the record gets a cover image and per-filament usage. Retries for a minute, since some printers
+ * only expose the file a little while into the print.
+ */
+async function attachPrintInfo(jobId: number, conn: PrinterConn) {
+  if (fetching.has(jobId)) return;
+  fetching.add(jobId);
+  for (let attempt = 0; attempt < 6; attempt++) {
+    if (attempt) await new Promise((r) => setTimeout(r, 10_000));
+    const job = get('SELECT status, plate_info FROM jobs WHERE id = ?', jobId);
+    if (!job || job.status !== 'printing' || job.plate_info || !conn.online) return;
+    try {
+      const info = await fetchPrintInfo(conn);
+      if (!info) continue;
+      let thumb: string | null = null;
+      if (info.thumbnail) {
+        thumb = path.join(THUMBS_DIR, `job-${jobId}.png`);
+        fs.writeFileSync(thumb, info.thumbnail);
+      }
+      const reported = Array.isArray(conn.raw.ams_mapping) ? JSON.stringify(conn.raw.ams_mapping.map(Number)) : null;
+      run('UPDATE jobs SET plate_info = ?, thumb = ?, plate = ?, ams_mapping = COALESCE(ams_mapping, ?) WHERE id = ?', JSON.stringify(info.plate), thumb, info.plate.index, reported, jobId);
+      return;
+    } catch (e: any) {
+      if (attempt === 5) console.warn(`Could not read print data from "${conn.row.name}": ${e.message}`);
+    }
+  }
+}
+
 function estimateUsage(job: any, s: PrinterState | null, fraction: number) {
   // 1. Started from the app: the slicer's per-filament estimate, mapped to the chosen AMS slots.
-  if (job.file_id && job.ams_mapping) {
-    const file = get('SELECT plates FROM files WHERE id = ?', job.file_id);
-    const plate = (JSON.parse(file?.plates || '[]') as any[]).find((p) => p.index === job.plate);
-    const mapping: number[] = JSON.parse(job.ams_mapping);
-    if (plate?.filaments?.length) {
+  const plate = jobPlate(job);
+  if (plate?.filaments?.length && (job.ams_mapping || s)) {
+    const mapping: number[] = job.ams_mapping ? JSON.parse(job.ams_mapping) : guessMapping(plate.filaments, s!);
+    {
       const usage = plate.filaments.map((f: any) => {
         const m = mapping[f.id - 1] ?? -1;
         const spool = m === 254 ? spoolInSlot(job.printer_id, 255, 254) : m >= 0 ? spoolInSlot(job.printer_id, Math.floor(m / 4), m % 4) : null;
@@ -89,7 +147,22 @@ export function finalizeJob(job: any, status: string, s: PrinterState | null, no
   );
   if (job.printer_id) run('UPDATE printers SET print_hours = print_hours + ? WHERE id = ?', duration / 3600, job.printer_id);
   const est = estimateUsage(job, s, fraction);
+  const before = all('SELECT id, remaining_g FROM spools WHERE archived = 0');
   setJobFilaments(job.id, est.usage, est.source);
+
+  const printer = job.printer_id ? get('SELECT name FROM printers WHERE id = ?', job.printer_id)?.name : null;
+  const where = printer ? ` on ${printer}` : '';
+  const mins = Math.round(duration / 60);
+  const took = mins >= 60 ? `${Math.floor(mins / 60)} h ${mins % 60} min` : `${mins} min`;
+  if (status === 'done') notify('done', `Print finished: ${job.name}`, `"${job.name}" finished${where} after ${took}.`);
+  else notify('failed', `Print ${status}: ${job.name}`, `"${job.name}" ${status === 'failed' ? 'failed' : 'was stopped'}${where} at ${Math.round(fraction * 100)}% after ${took}.${note ? ' ' + note : ''}`);
+  for (const b of before) {
+    const sp = get('SELECT * FROM spools WHERE id = ?', b.id);
+    if (sp && b.remaining_g > sp.low_g && sp.remaining_g <= sp.low_g) {
+      const label = [sp.brand, sp.material, sp.name, sp.color_name].filter(Boolean).join(' ');
+      notify('low', `Filament running low: ${label}`, `${label} has ${Math.round(sp.remaining_g)} g left.`);
+    }
+  }
 }
 
 /** Called on every printer status update: opens and closes history records as prints start and end. */
@@ -101,19 +174,23 @@ export function trackState(conn: PrinterConn) {
   const job = get("SELECT * FROM jobs WHERE printer_id = ? AND status IN ('starting', 'printing') ORDER BY id DESC LIMIT 1", id);
   if (active) {
     if (!job) {
-      run(
+      const r = run(
         "INSERT INTO jobs (name, printer_id, status, source, started_at, ams_snapshot, progress) VALUES (?, ?, 'printing', 'external', ?, ?, ?)",
         s.job_name || 'Untitled print', id, now(), snapshot(s), s.percent,
       );
+      attachPrintInfo(Number(r.lastInsertRowid), conn);
     } else if (job.status === 'starting') {
       cancelRequested.delete(id);
       run("UPDATE jobs SET status = 'printing', started_at = ?, ams_snapshot = ?, progress = 0 WHERE id = ?", now(), snapshot(s), job.id);
-    } else if (Math.round(job.progress) !== Math.round(s.percent)) {
-      run('UPDATE jobs SET progress = ? WHERE id = ?', s.percent, job.id);
+    } else {
+      if (Math.round(job.progress) !== Math.round(s.percent)) run('UPDATE jobs SET progress = ? WHERE id = ?', s.percent, job.id);
+      // After a restart of the app mid-print, try again to read the print's data.
+      if (job.source === 'external' && !job.plate_info) attachPrintInfo(job.id, conn);
     }
   } else if (job?.status === 'printing') {
     const cancelled = cancelRequested.delete(id) || s.gcode_state === 'IDLE';
     finalizeJob(job, s.gcode_state === 'FINISH' ? 'done' : cancelled ? 'cancelled' : 'failed', s);
+    delete conn.raw.ams_mapping; // belongs to the print that just ended
   }
 }
 
