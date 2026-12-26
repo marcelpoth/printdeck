@@ -131,7 +131,8 @@ export class PrinterConn extends EventEmitter {
     }
   }
 
-  async upload(localPath: string, remoteName: string) {
+  /** Opens a connection to the printer's file storage. The caller closes it. */
+  async ftp() {
     const ftp = new FtpClient(60_000);
     try {
       await ftp.access({
@@ -142,6 +143,16 @@ export class PrinterConn extends EventEmitter {
         secure: 'implicit',
         secureOptions: { rejectUnauthorized: false },
       });
+      return ftp;
+    } catch (e) {
+      ftp.close();
+      throw e;
+    }
+  }
+
+  async upload(localPath: string, remoteName: string) {
+    const ftp = await this.ftp();
+    try {
       await ftp.uploadFrom(localPath, '/' + remoteName);
     } finally {
       ftp.close();

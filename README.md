@@ -9,6 +9,9 @@ Self-hosted 3D print management for Bambu Lab printers. One Docker container, ma
 - **Costs and orders**: filament, electricity and machine cost per print. Customers, quotes and orders with margin.
 - **Maintenance**: schedules by print hours or days, a maintenance log, and spare parts stock.
 
+- **Notifications**: phone push (ntfy), Discord, email or a webhook when a print finishes, fails, or a spool runs low. Set up under Settings.
+- **Reorder list**: filaments that are low or used up, with a link to where you buy them.
+
 It talks to the printers directly (MQTT, FTPS and the camera stream). It does not use Bambu's cloud.
 
 ## Install on TrueNAS SCALE
@@ -51,8 +54,10 @@ Slice in Bambu Studio or OrcaSlicer and export the sliced plate (**File → Expo
 `.gcode.3mf`). Upload it to the Library, choose **Add to queue**, then **Start** under Prints. You choose which AMS slot
 each filament comes from. Jobs never start on their own: you confirm the build plate is clear each time.
 
-Prints started from Bambu Studio or the printer's screen are logged too. Their filament use comes from the AMS
-"remaining" reading, which only exists for spools with a Bambu RFID tag; for other spools, open the print and enter the grams.
+Prints started from Bambu Studio, OrcaSlicer or the printer's screen are logged too. PrintDeck reads the sliced file
+from the printer's storage to get the filament use per colour and a cover image. Printers do not always expose that
+file; when they don't, usage falls back to the AMS "remaining" reading, which only exists for spools with a Bambu RFID
+tag. For other spools, open the print and enter the grams.
 
 ## Development
 

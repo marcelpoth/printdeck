@@ -143,7 +143,7 @@ function JobModal({ job, onClose, reload }: { job: any; onClose: () => void; rel
           <dt>Printer</dt><dd>{job.printer_name ?? '–'}</dd>
           <dt>Finished</dt><dd>{dayTime(job.finished_at)} · {dur(job.duration_s)}</dd>
           <dt>Cost</dt><dd>{money(job.total_cost)} <small className="muted">(filament {money(job.filament_cost)}, electricity {money(job.energy_cost)}, machine {money(job.machine_cost)})</small></dd>
-          <dt>Usage from</dt><dd>{{ slicer: 'Slicer estimate', ams: 'AMS reading', manual: 'Entered by hand' }[job.usage_source as string] ?? 'Not recorded: add it below'}</dd>
+          <dt>Usage from</dt><dd>{{ slicer: job.source === 'external' ? 'Slicer estimate, read from the printer' : 'Slicer estimate', ams: 'AMS reading', manual: 'Entered by hand' }[job.usage_source as string] ?? 'Not recorded: add it below'}</dd>
         </dl>
       )}
       <form onSubmit={(e) => { e.preventDefault(); save(); }}>
@@ -191,7 +191,7 @@ function Queue() {
         const s = states[j.printer_id];
         return (
           <div className="card job" key={j.id}>
-            {j.has_thumb ? <img src={`/api/files/${j.file_id}/thumb`} alt="" /> : <div className="thumb-blank" />}
+            {j.has_thumb ? <img src={`/api/jobs/${j.id}/thumb`} alt="" /> : <div className="thumb-blank" />}
             <div className="grow">
               <div className="row"><b>{j.name}</b><Status value={j.status} /></div>
               <small className="muted"><a href={`#/printers/${j.printer_id}`}>{j.printer_name}</a>{j.source === 'external' ? ' · started outside PrintDeck' : ''}{j.order_number ? ` · order ${j.order_number}` : ''}</small>
@@ -207,7 +207,7 @@ function Queue() {
       {loaded && !queued.length && <Empty>The queue is empty. Upload a sliced <code>.3mf</code> in the <a href="#/library">Library</a> and choose “Add to queue”.</Empty>}
       {queued.map((j, i) => (
         <div className="card job" key={j.id}>
-          {j.has_thumb ? <img src={`/api/files/${j.file_id}/thumb`} alt="" /> : <div className="thumb-blank" />}
+          {j.has_thumb ? <img src={`/api/jobs/${j.id}/thumb`} alt="" /> : <div className="thumb-blank" />}
           <div className="grow">
             <b>{j.name}</b><br />
             <small className="muted">{j.printer_name ?? 'Any printer'} · plate {j.plate}{j.order_number ? ` · order ${j.order_number}` : ''}</small>

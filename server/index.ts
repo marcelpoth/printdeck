@@ -10,6 +10,7 @@ import { all, get, run, tx, db, getSettings, getSetting, setSetting, DATA_DIR, F
 import { printers, ACTIVE_STATES } from './bambu.ts';
 import { cameraFrame, cameraProblem, stopCamera } from './camera.ts';
 import { parse3mf } from './threemf.ts';
+import { notify, channelNames } from './notify.ts';
 import { trackState, expireStarting, finalizeJob, setJobFilaments, recalcCosts, requestCancel } from './jobs.ts';
 
 const PORT = Number(process.env.PORT || 8080);
@@ -191,7 +192,7 @@ app.get('/api/events', (req, reply) => {
 });
 
 // ---------- Filament ----------
-const SPOOL_FIELDS = ['brand', 'material', 'name', 'color_name', 'color_hex', 'initial_g', 'remaining_g', 'price', 'low_g', 'location', 'purchased_at', 'notes', 'archived'];
+const SPOOL_FIELDS = ['buy_url', 'no_reorder', 'brand', 'material', 'name', 'color_name', 'color_hex', 'initial_g', 'remaining_g', 'price', 'low_g', 'location', 'purchased_at', 'notes', 'archived'];
 crud('spools', 'spools', SPOOL_FIELDS, 'SELECT s.*, p.name printer_name FROM spools s LEFT JOIN printers p ON p.id = s.printer_id ORDER BY s.archived, s.material, s.brand, s.color_name, s.id', (body) => {
   // "quantity" adds several identical spools in one go, e.g. a multi-spool order.
   const quantity = Math.round(Number(body?.quantity ?? 1));
@@ -274,10 +275,10 @@ app.get('/api/files/:id/download', async (req: any, reply) => {
 });
 
 // ---------- Jobs: queue and history ----------
-const JOB_SELECT = `SELECT j.*, p.name printer_name, o.number order_number, f.thumb IS NOT NULL has_thumb
+const JOB_SELECT = `SELECT j.*, p.name printer_name, o.number order_number, (f.thumb IS NOT NULL OR j.thumb IS NOT NULL) has_thumb
   FROM jobs j LEFT JOIN printers p ON p.id = j.printer_id LEFT JOIN orders o ON o.id = j.order_id LEFT JOIN files f ON f.id = j.file_id`;
 const jobRow = (id: any) => get('SELECT * FROM jobs WHERE id = ?', id) ?? (() => { throw fail(404, 'Job not found'); })();
-const withFilaments = (j: any) => ({ ...j, ams_snapshot: undefined, filaments: all('SELECT * FROM job_filaments WHERE job_id = ?', j.id) });
+const withFilaments = (j: any) => ({ ...j, ams_snapshot: undefined, plate_info: undefined, thumb: undefined, filaments: all('SELECT * FROM job_filaments WHERE job_id = ?', j.id) });
 
 app.get('/api/jobs', async (req: any) => {
   const active = req.query.view !== 'history';
@@ -285,6 +286,12 @@ app.get('/api/jobs', async (req: any) => {
     ? all(`${JOB_SELECT} WHERE j.status IN ('queued', 'starting', 'printing') ORDER BY j.status = 'queued', j.position, j.id`)
     : all(`${JOB_SELECT} WHERE j.status IN ('done', 'failed', 'cancelled') ORDER BY j.finished_at DESC LIMIT ?`, Math.min(Number(req.query.limit) || 300, 2000));
   return rows.map(withFilaments);
+});
+app.get('/api/jobs/:id/thumb', async (req: any, reply) => {
+  const job = jobRow(req.params.id);
+  const thumb = job.thumb ?? (job.file_id ? get('SELECT thumb FROM files WHERE id = ?', job.file_id)?.thumb : null);
+  if (!thumb || !fs.existsSync(thumb)) throw fail(404, 'No thumbnail');
+  return reply.header('Content-Type', 'image/png').header('Cache-Control', 'private, max-age=86400').send(fs.createReadStream(thumb));
 });
 app.post('/api/jobs', async (req: any) => {
   const b = req.body ?? {};
@@ -329,6 +336,7 @@ app.delete('/api/jobs/:id', async (req: any) => {
   setJobFilaments(job.id, [], ''); // returns the filament to the spools
   if (job.printer_id && job.finished_at) run('UPDATE printers SET print_hours = MAX(0, print_hours - ?) WHERE id = ?', job.duration_s / 3600, job.printer_id);
   run('DELETE FROM jobs WHERE id = ?', job.id);
+  if (job.thumb) fs.rmSync(job.thumb, { force: true });
   return { ok: true };
 });
 app.post('/api/jobs/:id/start', async (req: any) => {
@@ -481,10 +489,27 @@ app.get('/api/stats', async () => ({
     `SELECT p.id, p.name, COUNT(j.id) prints, COALESCE(SUM(j.duration_s), 0) / 3600.0 hours, COALESCE(SUM(j.filament_g), 0) filament_g, COALESCE(SUM(j.total_cost), 0) cost
      FROM printers p LEFT JOIN jobs j ON j.printer_id = p.id AND j.status IN ('done', 'failed', 'cancelled') GROUP BY p.id ORDER BY p.name`),
 }));
-app.get('/api/settings', async () => getSettings());
+const SETTING_KEYS = ['currency', 'kwh_price', 'vat_rate', 'markup_pct', 'notify_done', 'notify_failed', 'notify_low',
+  'notify_ntfy_url', 'notify_discord_url', 'notify_webhook_url', 'notify_email_to', 'smtp_host', 'smtp_port', 'smtp_user', 'smtp_from'];
+// The SMTP password is write-only: the app reports whether one is saved, never the value.
+const publicSettings = () => ({ ...getSettings(), smtp_pass_set: getSetting('secret_smtp_pass') ? 1 : 0 });
+app.get('/api/settings', async () => publicSettings());
 app.put('/api/settings', async (req: any) => {
-  for (const k of ['currency', 'kwh_price', 'vat_rate', 'markup_pct']) if (req.body?.[k] !== undefined) setSetting(k, String(req.body[k]));
-  return getSettings();
+  const b = req.body ?? {};
+  for (const k of ['notify_ntfy_url', 'notify_discord_url', 'notify_webhook_url']) {
+    if (b[k] && !/^https?:\/\//i.test(String(b[k]).trim())) throw fail(400, 'Notification addresses must start with http:// or https://');
+  }
+  for (const k of SETTING_KEYS) if (b[k] !== undefined) setSetting(k, String(b[k] ?? '').trim());
+  if (b.smtp_pass) setSetting('secret_smtp_pass', String(b.smtp_pass));
+  if (b.smtp_pass_clear) setSetting('secret_smtp_pass', '');
+  return publicSettings();
+});
+app.post('/api/notify/test', async () => {
+  const names = channelNames();
+  if (!names.length) throw fail(400, 'Save at least one notification channel first');
+  const errors = await notify('test', 'Test notification', 'Notifications from PrintDeck are working.');
+  if (errors.length) throw fail(502, errors.join(' · '));
+  return { sent: names };
 });
 app.post('/api/recalculate', async () => {
   for (const j of all("SELECT id FROM jobs WHERE status IN ('done', 'failed', 'cancelled')")) recalcCosts(j.id);

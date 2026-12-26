@@ -33,17 +33,9 @@ function readEntries(file: string, want: (name: string) => boolean): Promise<{ n
 
 const attr = (tag: string, name: string) => new RegExp(`\\b${name}="([^"]*)"`).exec(tag)?.[1];
 
-/** Reads Bambu Studio / OrcaSlicer 3MF metadata: plates, estimates, filaments and a thumbnail. */
-export async function parse3mf(file: string): Promise<ThreeMfInfo> {
-  const { names, data } = await readEntries(
-    file,
-    (n) => n === 'Metadata/slice_info.config' || /^Metadata\/plate_\d+\.png$/.test(n),
-  );
-  const gcodePlates = new Set(
-    names.map((n) => /^Metadata\/plate_(\d+)\.gcode$/.exec(n)?.[1]).filter(Boolean).map(Number),
-  );
+/** Parses Metadata/slice_info.config: one entry per sliced plate. */
+export function parseSliceInfo(xml: string): Plate[] {
   const plates: Plate[] = [];
-  const xml = data.get('Metadata/slice_info.config')?.toString('utf8') ?? '';
   for (const m of xml.matchAll(/<plate>([\s\S]*?)<\/plate>/g)) {
     const body = m[1];
     const meta: Record<string, string> = {};
@@ -60,12 +52,25 @@ export async function parse3mf(file: string): Promise<ThreeMfInfo> {
         used_g: Number(attr(t[0], 'used_g') ?? 0),
       });
     }
-    const index = Number(meta.index ?? plates.length + 1);
-    if (gcodePlates.size && !gcodePlates.has(index)) continue;
-    plates.push({ index, prediction_s: Number(meta.prediction ?? 0), weight_g: Number(meta.weight ?? 0), filaments });
+    plates.push({ index: Number(meta.index ?? plates.length + 1), prediction_s: Number(meta.prediction ?? 0), weight_g: Number(meta.weight ?? 0), filaments });
   }
+  return plates;
+}
+
+/** Reads Bambu Studio / OrcaSlicer 3MF metadata: plates, estimates, filaments and a thumbnail (of `thumbPlate` if given). */
+export async function parse3mf(file: string, thumbPlate?: number): Promise<ThreeMfInfo> {
+  const { names, data } = await readEntries(
+    file,
+    (n) => n === 'Metadata/slice_info.config' || /^Metadata\/plate_\d+\.png$/.test(n),
+  );
+  const gcodePlates = new Set(
+    names.map((n) => /^Metadata\/plate_(\d+)\.gcode$/.exec(n)?.[1]).filter(Boolean).map(Number),
+  );
+  const xml = data.get('Metadata/slice_info.config')?.toString('utf8') ?? '';
+  const plates = parseSliceInfo(xml).filter((p) => !gcodePlates.size || gcodePlates.has(p.index));
   for (const i of gcodePlates) if (!plates.some((p) => p.index === i)) plates.push({ index: i, prediction_s: 0, weight_g: 0, filaments: [] });
   plates.sort((a, b) => a.index - b.index);
-  const thumbName = [...data.keys()].filter((n) => n.endsWith('.png')).sort((a, b) => a.length - b.length || a.localeCompare(b))[0];
+  const pngs = [...data.keys()].filter((n) => n.endsWith('.png')).sort((a, b) => a.length - b.length || a.localeCompare(b));
+  const thumbName = pngs.find((n) => n === `Metadata/plate_${thumbPlate}.png`) ?? pngs[0];
   return { plates: gcodePlates.size ? plates : [], printable: gcodePlates.size > 0, thumbnail: thumbName ? data.get(thumbName)! : null };
 }
