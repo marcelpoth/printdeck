@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { all, get, run, tx, db, getSettings, getSetting, setSetting, DATA_DIR, FILES_DIR, THUMBS_DIR } from './db.ts';
 import { printers, ACTIVE_STATES } from './bambu.ts';
-import { cameraFrame, stopCamera } from './camera.ts';
+import { cameraFrame, cameraProblem, stopCamera } from './camera.ts';
 import { parse3mf } from './threemf.ts';
 import { trackState, expireStarting, finalizeJob, setJobFilaments, recalcCosts, requestCancel } from './jobs.ts';
 
@@ -152,8 +152,9 @@ app.post('/api/printers/:id/command', async (req: any) => {
   return { ok: true };
 });
 app.get('/api/printers/:id/camera.jpg', async (req: any, reply) => {
-  const frame = cameraFrame(printerRow(req.params.id));
-  if (!frame) return reply.code(503).send({ error: 'No camera image yet' });
+  const row = printerRow(req.params.id);
+  const frame = cameraFrame(row);
+  if (!frame) return reply.code(503).send({ error: 'No camera image yet', problem: cameraProblem(row.id) });
   return reply.header('Content-Type', 'image/jpeg').header('Cache-Control', 'no-store').send(frame);
 });
 
