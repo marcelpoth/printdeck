@@ -3,6 +3,7 @@ import { useData, usePrinterStates, money, grams, dur, dayTime } from '../api';
 import { Status, Swatch, Empty, PageHead } from '../ui';
 import { PrinterCard } from './Printers';
 import { NextUp } from './Flow';
+import { Icon } from '../icons';
 
 export function Dashboard() {
   const { data: printers, loaded, reload: reloadPrinters } = useData<any[]>('/printers', []);
@@ -22,12 +23,12 @@ export function Dashboard() {
       {d && (
         <>
           <div className="tiles">
-            <div className="tile"><span>Prints this month</span><b>{d.month.prints}</b><small>{d.month.failed} failed</small></div>
-            <div className="tile"><span>Print time</span><b>{Math.round(d.month.hours)} h</b><small>this month</small></div>
-            <div className="tile"><span>Filament used</span><b>{grams(d.month.filament_g)}</b><small>this month</small></div>
-            <div className="tile"><span>Print cost</span><b>{money(d.month.cost)}</b><small>this month</small></div>
-            <a className="tile" href="#/prints"><span>In queue</span><b>{d.queued}</b><small>jobs waiting</small></a>
-            <a className="tile" href="#/orders"><span>Open orders</span><b>{d.open_orders}</b><small>accepted or in progress</small></a>
+            <div className="tile"><i><Icon name="check" /></i><span>Prints this month</span><b>{d.month.prints}</b><small>{d.month.failed} failed</small></div>
+            <div className="tile"><i><Icon name="clock" /></i><span>Print time</span><b>{Math.round(d.month.hours)} h</b><small>this month</small></div>
+            <div className="tile"><i><Icon name="filament" /></i><span>Filament used</span><b>{grams(d.month.filament_g)}</b><small>this month</small></div>
+            <div className="tile"><i><Icon name="coin" /></i><span>Print cost</span><b>{money(d.month.cost)}</b><small>this month</small></div>
+            <a className="tile" href="#/prints"><i><Icon name="queue" /></i><span>In queue</span><b>{d.queued}</b><small>jobs waiting</small></a>
+            <a className="tile" href="#/orders"><i><Icon name="orders" /></i><span>Open orders</span><b>{d.open_orders}</b><small>accepted or in progress</small></a>
           </div>
           <div className="grid two">
             <section className="panel">
