@@ -1,7 +1,23 @@
 import { useEffect, useState } from 'react';
-import { useData, put, post, attempt, notify, setCurrency } from '../api';
+import { useData, put, post, del, attempt, notify, setCurrency } from '../api';
 import { Fields, PageHead } from '../ui';
 import { BackupPanel, MoreSettings, UsersPanel } from './More';
+
+function UploadKey({ exists }: { exists: boolean }) {
+  const [has, setHas] = useState(exists);
+  const [key, setKey] = useState('');
+  return (
+    <>
+      <h4>Upload key</h4>
+      <p className="muted">Lets another program on your network add batches of to-dos. It cannot read or change anything else.{has && !key ? ' A key is in use.' : ''}</p>
+      {key && <><input readOnly value={key} aria-label="Upload key" onFocus={(e) => e.target.select()} style={{ width: '100%' }} /><p className="muted">Copy it now. It is not shown again.</p></>}
+      <p>
+        <button onClick={() => (!has || confirm('Make a new key? The current one stops working.')) && attempt(() => post('/upload-key').then((r) => { setKey(r.key); setHas(true); }))}>{has ? 'Make a new key' : 'Make a key'}</button>{' '}
+        {has && <button className="ghost danger" onClick={() => confirm('Remove the upload key?') && attempt(() => del('/upload-key').then(() => { setKey(''); setHas(false); }), 'Removed.')}>Remove</button>}
+      </p>
+    </>
+  );
+}
 
 export function Settings() {
   const { data, loaded } = useData<any>('/settings', {});
@@ -45,6 +61,7 @@ export function Settings() {
         <label className="confirm"><input type="checkbox" checked={v.inbox_queue !== '0' && v.inbox_queue !== 0}
           onChange={(e) => { const inbox_queue = e.target.checked ? '1' : '0'; setV({ ...v, inbox_queue }); attempt(() => put('/settings', { inbox_queue }), 'Saved.'); }} />
           {' '}Also add sliced files from the inbox to the print queue</label>
+        <UploadKey exists={!!data.upload_key_set} />
       </section>
       <MoreSettings v={v} setV={setV} />
       <section className="panel narrow">

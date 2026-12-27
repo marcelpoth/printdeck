@@ -168,6 +168,14 @@ a.tile:hover { text-decoration: none; border-color: var(--accent); box-shadow: v
 .list { list-style: none; margin: 0; padding: 0; }
 .list li { display: flex; align-items: center; gap: var(--s4); padding: var(--s3) 0; border-top: 1px solid var(--line); justify-content: space-between; min-height: var(--s12); }
 .list li:first-child { border-top: none; }
+.list li.step { justify-content: flex-start; padding: 0; }
+.step label { display: flex; align-items: center; gap: var(--s3); width: 100%; padding: var(--s3) 0; cursor: pointer; overflow-wrap: anywhere; }
+.step input { flex: none; }
+.step.done label { color: var(--muted); text-decoration: line-through; }
+.todo-steps section { margin-bottom: var(--s6); }
+.todo-steps textarea { width: 100%; }
+.pre { white-space: pre-line; }
+.todo-thumb { width: 100%; max-width: 240px; border-radius: var(--radius-sm); }
 .list.pick li { padding: var(--s1) 0; min-height: 0; }
 .list.pick button { width: 100%; justify-content: flex-start; white-space: normal; text-align: left; }
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: var(--s2) var(--s6); margin: 0 0 var(--s6); }
@@ -294,6 +302,8 @@ footer { display: flex; gap: var(--s2); align-items: center; margin-top: var(--s
 .job-media { margin-bottom: var(--s4); }
 .job-media img, .job-media video { width: 100%; border-radius: var(--radius-sm); background: #000; display: block; }
 .job-media p { margin-top: var(--s2); }
+.todo-steps section { margin-bottom: var(--s6); }
+.todo-steps textarea { width: 100%; }
 .pre { white-space: pre-line; }
 
 /* Quote / invoice sheet and the customer's status page */

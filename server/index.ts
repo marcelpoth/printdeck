@@ -5,7 +5,7 @@ import fastifyStatic from '@fastify/static';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { all, get, run, tx, db, getSettings, getSetting, setSetting, DATA_DIR, FILES_DIR, THUMBS_DIR } from './db.ts';
 import { printers, ACTIVE_STATES } from './bambu.ts';
 import { cameraFrame, cameraProblem, stopCamera } from './camera.ts';
@@ -16,6 +16,7 @@ import { readiness, startJob, runSchedule, syncSpools } from './queue.ts';
 import { addFile, cleanName, storagePath, queueFile, scanInbox, INBOX_DIR } from './library.ts';
 import { nextJobFor, plateCleared, syncOrder, queueOrder, search } from './flow.ts';
 import { startExtras, haSync, haStatus, plugEnergy, validPlugHost, PLUG_TYPES, spoolsToDry, dryLimits, quote, listBackups, runBackup, BACKUP_DIR } from './extras.ts';
+import { importTodos, isTodoBundle, listTodos, saveTodo, todosDue } from './todos.ts';
 import { trackState, expireStarting, finalizeJob, setJobFilaments, recalcCosts, requestCancel } from './jobs.ts';
 
 const PORT = Number(process.env.PORT || 8080);
@@ -63,10 +64,18 @@ function whoIs(req: any): { role: 'admin' | 'viewer'; user_id: number | null; us
 const isAuthed = (req: any) => !!whoIs(req);
 // Read-only accounts cannot change anything, and cannot read backups or the list of users.
 const ADMIN_ONLY_GET = /^\/api\/(backup|backups|users)(\/|\?|$)/;
+// The upload key lets another program on the network add batches of to-dos, and nothing else. Only its hash is stored.
+const sha256 = (s: string) => createHash('sha256').update(s).digest();
+function hasUploadKey(req: any) {
+  const stored = getSetting('secret_upload_key');
+  const sent = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
+  return !!stored && !!sent && req.method === 'POST' && req.routeOptions?.url === '/api/todos/import' && timingSafeEqual(Buffer.from(stored, 'hex'), sha256(sent));
+}
 let loginFails: number[] = [];
 
 app.addHook('preHandler', async (req) => {
   if (!req.url.startsWith('/api/') || req.url.startsWith('/api/auth/') || req.url.startsWith('/api/public/')) return;
+  if (hasUploadKey(req)) return;
   const who = whoIs(req);
   if (!who) throw fail(401, 'Not signed in');
   if (who.role !== 'admin' && (req.method !== 'GET' || ADMIN_ONLY_GET.test(req.url))) throw fail(403, 'This account can only view. Ask the owner for an account that can make changes.');
@@ -256,7 +265,11 @@ setInterval(() => {
   for (const send of listeners) send(JSON.stringify(states));
 }, 1000);
 setInterval(expireStarting, 30_000);
-setInterval(scanInbox, 5000);
+setInterval(() => scanInbox(async (file, name) => {
+  if (!isTodoBundle(name)) return null;
+  const r = await importTodos(file, MAX_UPLOAD);
+  return `took in "${name}": ${r.added} new to-dos, ${r.updated} updated`;
+}), 5000);
 setInterval(() => runSchedule().catch((e) => app.log.error(e)), 20_000);
 
 app.get('/api/events', (req, reply) => {
@@ -356,6 +369,31 @@ app.get('/api/files/:id/download', async (req: any, reply) => {
     .header('Content-Length', fs.statSync(f.path).size)
     .header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(f.name)}`)
     .send(fs.createReadStream(f.path));
+});
+
+// ---------- To-dos ----------
+app.get('/api/todos', async () => listTodos());
+app.post('/api/todos', async (req: any) => ({ id: saveTodo(null, req.body) }));
+app.put('/api/todos/:id', async (req: any) => (saveTodo(req.params.id, req.body), { ok: true }));
+app.delete('/api/todos/:id', async (req: any) => (run('DELETE FROM todos WHERE id = ?', req.params.id), { ok: true }));
+// Making a new upload key replaces the old one. It is shown once.
+app.post('/api/upload-key', async () => {
+  const key = 'pd_' + randomBytes(24).toString('hex');
+  setSetting('secret_upload_key', sha256(key).toString('hex'));
+  return { key };
+});
+app.delete('/api/upload-key', async () => (setSetting('secret_upload_key', ''), { ok: true }));
+app.post('/api/todos/import', async (req: any) => {
+  const part = await req.file();
+  if (!part) throw fail(400, 'No file received');
+  const temp = storagePath('import.zip');
+  try {
+    await pipeline(part.file, fs.createWriteStream(temp));
+    if (part.file.truncated) throw fail(413, 'This file is larger than the upload limit');
+    return await importTodos(temp, MAX_UPLOAD);
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
 });
 
 // ---------- Jobs: queue and history ----------
@@ -643,6 +681,8 @@ app.get('/api/dashboard', async () => {
     queued: get("SELECT COUNT(*) n FROM jobs WHERE status = 'queued'").n,
     to_review: get("SELECT COUNT(*) n FROM jobs WHERE reviewed = 0 AND status IN ('done', 'failed', 'cancelled')").n,
     open_orders: get("SELECT COUNT(*) n FROM orders WHERE status IN ('accepted', 'in_progress')").n,
+    todos_due: todosDue(),
+    todos_open: get('SELECT COUNT(*) n FROM todos WHERE done_at IS NULL').n,
     recent: all(`${JOB_SELECT} WHERE j.status IN ('done', 'failed', 'cancelled') ORDER BY j.finished_at DESC LIMIT 6`),
   };
 });
@@ -671,7 +711,7 @@ const SETTING_KEYS = ['auto_dispatch', 'labour_rate', 'dry_limits', 'backup_auto
   'business_name', 'business_address', 'business_payment', 'business_logo', 'app_url', 'inbox_queue', 'auto_spools', 'currency', 'kwh_price', 'vat_rate', 'markup_pct', 'notify_done', 'notify_failed', 'notify_low',
   'notify_ntfy_url', 'notify_discord_url', 'notify_webhook_url', 'notify_email_to', 'smtp_host', 'smtp_port', 'smtp_user', 'smtp_from'];
 // The SMTP password is write-only: the app reports whether one is saved, never the value.
-const publicSettings = () => ({ inbox_dir: INBOX_DIR, backup_dir: BACKUP_DIR, ha_status: haStatus, ...getSettings(), smtp_pass_set: getSetting('secret_smtp_pass') ? 1 : 0, ha_mqtt_pass_set: getSetting('secret_ha_mqtt_pass') ? 1 : 0 });
+const publicSettings = () => ({ inbox_dir: INBOX_DIR, backup_dir: BACKUP_DIR, ha_status: haStatus, ...getSettings(), upload_key_set: getSetting('secret_upload_key') ? 1 : 0, smtp_pass_set: getSetting('secret_smtp_pass') ? 1 : 0, ha_mqtt_pass_set: getSetting('secret_ha_mqtt_pass') ? 1 : 0 });
 // Viewers get the settings the pages need, without notification addresses or server details.
 app.get('/api/settings', async (req) => {
   const all = publicSettings() as Record<string, any>;

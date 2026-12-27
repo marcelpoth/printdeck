@@ -72,5 +72,6 @@ export function search(q: string) {
   add('Print', all("SELECT j.id, j.name, j.status, p.name printer FROM jobs j LEFT JOIN printers p ON p.id = j.printer_id WHERE j.name LIKE ? ORDER BY j.id DESC LIMIT 6", like), (r) => [r.name, [r.status, r.printer].filter(Boolean).join(' · '), `#/prints/job/${r.id}`]);
   add('Order', all("SELECT o.id, o.number, o.title, c.name customer FROM orders o LEFT JOIN customers c ON c.id = o.customer_id WHERE o.title LIKE ? OR o.number LIKE ? OR c.name LIKE ? ORDER BY o.id DESC LIMIT 6", like, like, like),
     (r) => [`${r.number} ${r.title}`, r.customer, `#/orders/${r.id}`]);
+  add('To-do', all('SELECT id, title, source FROM todos WHERE title LIKE ? OR source LIKE ? ORDER BY done_at IS NOT NULL, id DESC LIMIT 6', like, like), (r) => [r.title, r.source, `#/todo/${r.id}`]);
   return out;
 }

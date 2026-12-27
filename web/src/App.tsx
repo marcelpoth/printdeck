@@ -5,6 +5,7 @@ import { Printers, PrinterDetail } from './pages/Printers';
 import { Filament } from './pages/Filament';
 import { Prints } from './pages/Prints';
 import { Library } from './pages/Library';
+import { Todos } from './pages/Todos';
 import { Orders } from './pages/Orders';
 import { Maintenance } from './pages/Maintenance';
 import { Settings } from './pages/Settings';
@@ -17,7 +18,7 @@ const THEME_LABEL = { auto: 'Auto', light: 'Light', dark: 'Dark' };
 
 const NAV: [string, string][] = [
   ['', 'Dashboard'], ['printers', 'Printers'], ['prints', 'Prints'], ['filament', 'Filament'],
-  ['library', 'Library'], ['orders', 'Orders'], ['maintenance', 'Maintenance'], ['settings', 'Settings'],
+  ['library', 'Library'], ['todo', 'To-dos'], ['orders', 'Orders'], ['maintenance', 'Maintenance'], ['settings', 'Settings'],
 ];
 
 function useHash() {
@@ -86,7 +87,7 @@ export function App() {
   // Small counts in the menu for things that need attention.
   useEffect(() => {
     if (!auth?.authed) return;
-    const load = () => api('/dashboard').then((d) => setCounts({ prints: d.to_review, filament: d.low_spools.length, maintenance: d.maintenance_due.length })).catch(() => {});
+    const load = () => api('/dashboard').then((d) => setCounts({ prints: d.to_review, filament: d.low_spools.length, maintenance: d.maintenance_due.length, todo: d.todos_due.length })).catch(() => {});
     load();
     const t = setInterval(load, 60_000);
     return () => clearInterval(t);
@@ -103,6 +104,7 @@ export function App() {
     : section === 'filament' ? <Filament view={param} id={Number(sub) || 0} />
     : section === 'prints' ? <Prints key={hash} view={param} id={Number(sub) || 0} />
     : section === 'library' ? (param === 'project' ? <ProjectPage id={Number(sub)} /> : <Library id={Number(param) || 0} />)
+    : section === 'todo' ? <Todos id={Number(param) || 0} />
     : section === 'orders' ? (param === 'print' ? <OrderPrint id={Number(sub)} /> : <Orders key={param} id={Number(param) || 0} />)
     : section === 'maintenance' ? <Maintenance />
     : section === 'settings' ? <Settings />

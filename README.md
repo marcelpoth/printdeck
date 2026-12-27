@@ -6,6 +6,7 @@ Self-hosted 3D print management for Bambu Lab printers. One Docker container, ma
 - **Filament**: spool stock with price and remaining weight, linked to AMS slots, deducted automatically after each print.
 - **Prints**: every print is logged with duration, filament and cost. A queue of sliced files you start from the app.
 - **Library**: STL, 3MF, STEP and G-code files with thumbnails, a 3D preview for STL, tags and projects.
+- **To-dos**: a checklist per model (print, check the fit, photograph, publish) with due dates, added by hand or from a batch file.
 - **Costs and orders**: filament, electricity and machine cost per print. Customers, quotes and orders with margin.
 - **Maintenance**: schedules by print hours or days, a maintenance log, and spare parts stock.
 
@@ -88,6 +89,27 @@ Prints started from Bambu Studio, OrcaSlicer or the printer's screen are logged 
 from the printer's storage to get the filament use per colour and a cover image. Printers do not always expose that
 file; when they don't, usage falls back to the AMS "remaining" reading, which only exists for spools with a Bambu RFID
 tag. For other spools, open the print and enter the grams.
+
+## To-dos from a batch file
+
+A batch file is a zip named `something.todo.zip`. Save it to the inbox folder, or choose **Import batch** on the To-dos page.
+It holds `todos.json` and any model files the to-dos refer to, which are added to the Library:
+
+```json
+{ "source": "Batch 03", "todos": [{
+  "ref": "makerworld/my-lamp", "title": "Print, check and publish: My lamp", "due_date": "2027-01-15",
+  "details": "Free text", "file": "my-lamp.3mf",
+  "plates": [{ "name": "Shade", "hours": 1.5, "grams": 40 }],
+  "steps": [{ "group": "Fit checks", "text": "The shade clips on by hand" }] }] }
+```
+
+Another program can send a batch file with an upload key, made under Settings → Workflow. The key can do nothing else:
+
+```bash
+curl -H "Authorization: Bearer $KEY" -F file=@batch.todo.zip http://<truenas-ip>:8080/api/todos/import
+```
+
+`ref` identifies a to-do. Importing the same one again updates it and keeps ticked steps, notes and whether it is done.
 
 ## Development
 

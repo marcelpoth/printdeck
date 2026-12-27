@@ -5,6 +5,7 @@ const PATHS: Record<string, string> = {
   prints: 'M12 3l9 5-9 5-9-5zM3 12.5l9 5 9-5M3 16.5l9 5 9-5',
   filament: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM21 12v9',
   library: 'M3 6h6l2 2.5h10V19H3z',
+  todo: 'M4 6l1.5 1.5L8 5M4 12.5L5.5 14 8 11.500M4 19l1.500 1.500L8 18M12 6.500h8M12 13h8M12 19.500h8',
   orders: 'M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6',
   maintenance: 'M14.6 5.4a4.2 4.2 0 0 0-5.3 5.3L3 17l4 4 6.3-6.3a4.2 4.2 0 0 0 5.3-5.3l-2.8 2.8-2.5-.7-.7-2.5z',
   settings: 'M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1M15 4v4M9 10v4M17 16v4',
