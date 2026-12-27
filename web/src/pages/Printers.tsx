@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useData, usePrinterStates, post, put, del, attempt, isActive, STATE_LABEL, slotName, grams } from '../api';
 import type { PState, Tray } from '../api';
-import { Badge, Bar, Empty, FormModal, Modal, PageHead, STATUS_KIND, Swatch } from '../ui';
+import { Badge, Empty, FormModal, Modal, PageHead, Ring, STATUS_KIND, Swatch } from '../ui';
 import type { Field } from '../ui';
 
 const MODELS = ['A1 mini', 'A1', 'P1P', 'P1S', 'P2S', 'X1', 'X1C', 'X1E', 'H2S', 'H2D'];
@@ -31,26 +31,41 @@ const remaining = (min: number) => (min >= 60 ? `${Math.floor(min / 60)} h ${min
 
 export function PrinterCard({ printer, state }: { printer: any; state?: PState }) {
   const active = isActive(state);
+  const kind = STATUS_KIND[state?.gcode_state ?? 'OFFLINE'] ?? 'muted';
+  const trays = state ? [...state.ams.flatMap((a) => a.trays), ...(state.external?.type ? [state.external] : [])] : [];
+  const now = state ? (state.tray_now === 254 ? '255-254' : state.tray_now < 16 ? `${Math.floor(state.tray_now / 4)}-${state.tray_now % 4}` : '') : '';
+  const problem = state?.online && state.problems.find((p) => p.severe);
   return (
-    <a className="card printer-card" href={`#/printers/${printer.id}`}>
+    <a className={`card printer-card ${kind}`} href={`#/printers/${printer.id}`}>
       <div className="row">
-        <div><b>{printer.name}</b><br /><small className="muted">{printer.model}</small></div>
+        <div className="grow"><b className="pc-name">{printer.name}</b><br /><small className="muted">{printer.model}</small></div>
         <StateBadge state={state} />
       </div>
       {active ? (
-        <>
-          <div className="job-name">{state!.job_name || 'Print job'}</div>
-          <Bar value={state!.percent} kind={state!.gcode_state === 'PAUSE' ? 'warn' : ''} />
-          <div className="row muted"><small>{state!.percent}% · layer {state!.layer}/{state!.total_layers}</small><small>{remaining(state!.remaining_min)}</small></div>
-        </>
+        <div className="pc-body">
+          <Ring value={state!.percent} size={64} stroke={7} kind={state!.gcode_state === 'PAUSE' ? 'warn' : ''}>{Math.round(state!.percent)}%</Ring>
+          <div className="grow">
+            <div className="job-name">{state!.job_name || 'Print job'}</div>
+            <small className="muted">Layer {state!.layer} of {state!.total_layers}</small><br />
+            <small className="muted">{remaining(state!.remaining_min)}</small>
+          </div>
+        </div>
       ) : (
-        <div className="muted job-name">{state?.online && state.problems.some((p) => p.severe) ? <span className="bad-text">{state.problems[0].text || `Error ${state.problems[0].code}`}</span> : !printer.enabled ? 'Connection disabled' : state?.online ? 'Ready' : state?.error || 'Waiting for the printer…'}</div>
+        <div className="pc-body idle">
+          {problem ? <span className="bad-text">{problem.text || `Error ${problem.code}`}</span>
+            : <span className="muted">{!printer.enabled ? 'Connection disabled' : state?.online ? (printer.plate_clear === 0 ? 'Finished print on the plate' : 'Ready for the next print') : state?.error || 'Connecting…'}</span>}
+        </div>
       )}
       {state?.online && (
-        <div className="temps">
-          <span>Nozzle <b>{Math.round(state.nozzle)}°</b></span>
-          <span>Bed <b>{Math.round(state.bed)}°</b></span>
-          {state.chamber !== null && <span>Chamber <b>{Math.round(state.chamber)}°</b></span>}
+        <div className="pc-foot">
+          <div className="trays" aria-label="Loaded filament">
+            {trays.map((t) => <span key={`${t.ams_id}-${t.tray_id}`} className={'tray' + (t.type ? '' : ' none') + (now === `${t.ams_id}-${t.tray_id}` ? ' now' : '')} style={{ background: t.type ? t.color : undefined }} title={t.type ? `${slotName(t.ams_id, t.tray_id)}: ${t.name || t.type}` : `${slotName(t.ams_id, t.tray_id)}: empty`} />)}
+          </div>
+          <div className="temps">
+            <span>Nozzle <b>{Math.round(state.nozzle)}°</b></span>
+            <span>Bed <b>{Math.round(state.bed)}°</b></span>
+            {state.chamber !== null && <span>Chamber <b>{Math.round(state.chamber)}°</b></span>}
+          </div>
         </div>
       )}
     </a>
@@ -168,17 +183,17 @@ export function PrinterDetail({ id }: { id: number }) {
         <section className="panel">
           <h3>{active ? s!.job_name || 'Print job' : 'Status'}</h3>
           {active ? (
-            <>
-              <Bar value={s!.percent} kind={s!.gcode_state === 'PAUSE' ? 'warn' : ''} />
-              <div className="row muted"><span>{s!.percent}% · layer {s!.layer} of {s!.total_layers}</span><span>{remaining(s!.remaining_min)}</span></div>
-            </>
+            <div className="pc-body">
+              <Ring value={s!.percent} size={92} stroke={9} kind={s!.gcode_state === 'PAUSE' ? 'warn' : ''}>{Math.round(s!.percent)}%</Ring>
+              <div className="grow"><b className="big-num">{remaining(s!.remaining_min)}</b><br /><span className="muted">Layer {s!.layer} of {s!.total_layers}</span></div>
+            </div>
           ) : <p className="muted">{s?.online ? 'No print in progress.' : 'Offline.'}</p>}
           {s?.online && (
             <>
               <div className="temps big">
-                <span>Nozzle <b>{Math.round(s.nozzle)}°</b><small> / {Math.round(s.nozzle_target)}°</small></span>
-                <span>Bed <b>{Math.round(s.bed)}°</b><small> / {Math.round(s.bed_target)}°</small></span>
-                {s.chamber !== null && <span>Chamber <b>{Math.round(s.chamber)}°</b></span>}
+                <span className="stat"><small>Nozzle</small><b>{Math.round(s.nozzle)}°</b><small>target {Math.round(s.nozzle_target)}°</small></span>
+                <span className="stat"><small>Bed</small><b>{Math.round(s.bed)}°</b><small>target {Math.round(s.bed_target)}°</small></span>
+                {s.chamber !== null && <span className="stat"><small>Chamber</small><b>{Math.round(s.chamber)}°</b><small>&nbsp;</small></span>}
               </div>
               {s.problems.map((p) => (
                 <div key={p.code} className={'notice ' + (p.severe ? 'bad' : 'warn')}>{p.text || 'The printer reports a problem. Check its screen.'} <small>({p.code})</small></div>

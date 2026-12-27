@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useData, post, put, del, money, grams, slotName, notify } from '../api';
-import { Badge, Bar, Empty, FormModal, PageHead, Swatch, Tabs } from '../ui';
+import { Badge, Bar, Empty, FormModal, PageHead, Ring, Swatch, Tabs } from '../ui';
 import type { Field } from '../ui';
 import { Labels, Prices, SpoolSheet } from './FilamentExtras';
 
@@ -123,7 +123,7 @@ export function Filament({ view, id }: { view?: string; id?: number }) {
                 const low = s.remaining_g <= s.low_g;
                 return (
                   <tr key={s.id} className={'click' + (s.archived ? ' faded' : '')} onClick={() => setEdit(s)}>
-                    <td><Swatch color={s.color_hex} /> <b>{[s.brand, s.name].filter(Boolean).join(' ') || s.material}</b> <span className="muted">{s.color_name}</span>{s.rfid_uuid && <> <Badge kind="info">RFID</Badge></>}</td>
+                    <td><div className="spool-cell"><Ring value={pct} size={34} stroke={7} color={s.color_hex || '#888888'} /><div><b>{[s.brand, s.name].filter(Boolean).join(' ') || s.material}</b>{s.rfid_uuid && <> <Badge kind="info">RFID</Badge></>}<br /><small className="muted">{s.color_name || s.color_hex}</small></div></div></td>
                     <td>{s.material}</td>
                     <td style={{ minWidth: 150 }}><Bar value={pct} kind={low ? 'bad' : ''} /><small>{grams(s.remaining_g)} of {grams(s.initial_g)} {low && !s.archived && <Badge kind="bad">Low</Badge>}</small></td>
                     <td className="num">{money(s.price)}</td>

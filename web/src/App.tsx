@@ -9,6 +9,10 @@ import { Orders } from './pages/Orders';
 import { Maintenance } from './pages/Maintenance';
 import { Settings } from './pages/Settings';
 import { ClearPage, SearchPalette } from './pages/Flow';
+import { Icon } from './icons';
+
+const THEMES = ['auto', 'light', 'dark'] as const;
+const THEME_LABEL = { auto: 'Auto', light: 'Light', dark: 'Dark' };
 
 const NAV: [string, string][] = [
   ['', 'Dashboard'], ['printers', 'Printers'], ['prints', 'Prints'], ['filament', 'Filament'],
@@ -52,6 +56,13 @@ export function App() {
   const [auth, setAuth] = useState<{ setup: boolean; authed: boolean } | null>(null);
   const [menu, setMenu] = useState(false);
   const [searching, setSearching] = useState(false);
+  const [theme, setTheme] = useState<(typeof THEMES)[number]>(() => (THEMES as readonly string[]).includes(localStorage.getItem('pd-theme') ?? '') ? (localStorage.getItem('pd-theme') as any) : 'auto');
+  const [counts, setCounts] = useState<Record<string, number>>({});
+  useEffect(() => {
+    if (theme === 'auto') delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = theme;
+    localStorage.setItem('pd-theme', theme);
+  }, [theme]);
   const hash = useHash();
   const check = () => api('/auth/status').then(setAuth);
   useEffect(() => {
@@ -67,6 +78,14 @@ export function App() {
     }).catch(() => {});
   }, [auth?.authed]);
   useEffect(() => setMenu(false), [hash]);
+  // Small counts in the menu for things that need attention.
+  useEffect(() => {
+    if (!auth?.authed) return;
+    const load = () => api('/dashboard').then((d) => setCounts({ prints: d.to_review, filament: d.low_spools.length, maintenance: d.maintenance_due.length })).catch(() => {});
+    load();
+    const t = setInterval(load, 60_000);
+    return () => clearInterval(t);
+  }, [auth?.authed, hash]);
 
   if (!auth) return null;
   if (!auth.authed) return <Login setup={auth.setup} onDone={check} />;
@@ -87,14 +106,26 @@ export function App() {
     <div className="shell">
       <aside className={menu ? 'open' : ''}>
         <div className="brand"><img src="/favicon.svg" alt="" /> PrintDeck</div>
-        <button className="ghost search-btn" onClick={() => { setSearching(true); setMenu(false); }}>Search <kbd>Ctrl K</kbd></button>
+        <button className="ghost search-btn" onClick={() => { setSearching(true); setMenu(false); }}><span><Icon name="search" size={16} /> Search</span><kbd>Ctrl K</kbd></button>
         <nav>
-          {NAV.map(([k, label]) => <a key={k} href={'#/' + k} className={section === k ? 'active' : ''}>{label}</a>)}
+          {NAV.map(([k, label]) => (
+            <a key={k} href={'#/' + k} className={section === k ? 'active' : ''}>
+              <Icon name={k || 'dashboard'} /><span>{label}</span>{counts[k] > 0 && <em title="Needs attention">{counts[k]}</em>}
+            </a>
+          ))}
         </nav>
-        <button className="ghost signout" onClick={() => post('/auth/logout').then(check)}>Sign out</button>
+        <button className="ghost signout" title="Change between light, dark and following the device" onClick={() => setTheme(THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length])}>
+          <Icon name={theme === 'auto' ? 'auto' : theme === 'light' ? 'sun' : 'moon'} /> Theme: {THEME_LABEL[theme]}
+        </button>
+        <button className="ghost signout" onClick={() => post('/auth/logout').then(check)}><Icon name="signout" /> Sign out</button>
       </aside>
+      {menu && <div className="scrim" onClick={() => setMenu(false)} />}
       <main>
-        <button className="ghost menu-btn" onClick={() => setMenu(!menu)}>☰ Menu</button>
+        <div className="topbar">
+          <button className="icon" onClick={() => setMenu(!menu)} aria-label="Menu"><Icon name="menu" size={22} /></button>
+          <span className="brand"><img src="/favicon.svg" alt="" /> PrintDeck</span>
+          <button className="icon" onClick={() => setSearching(true)} aria-label="Search"><Icon name="search" size={20} /></button>
+        </div>
         {page}
       </main>
       <SearchPalette open={searching} setOpen={setSearching} />

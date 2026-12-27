@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { attempt } from './api';
+import { Icon } from './icons';
 
 export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   useEffect(() => {
@@ -101,7 +102,25 @@ export const STATUS_LABEL: Record<string, string> = {
 };
 export const Status = ({ value }: { value: string }) => <Badge kind={STATUS_KIND[value]}>{STATUS_LABEL[value] ?? value}</Badge>;
 
-export const Empty = ({ children }: { children: ReactNode }) => <div className="empty">{children}</div>;
+export const Empty = ({ children }: { children: ReactNode }) => <div className="empty"><span className="empty-icon"><Icon name="empty" size={22} /></span><div>{children}</div></div>;
+
+/** A circular gauge. With `color` it doubles as a picture of a spool: the arc is the filament that is left. */
+export function Ring({ value, size = 56, stroke = 6, color, kind, children }: { value: number; size?: number; stroke?: number; color?: string | null; kind?: string; children?: ReactNode }) {
+  const r = (size - stroke) / 2 - 1;
+  const c = 2 * Math.PI * r;
+  const dash = { strokeDasharray: c, strokeDashoffset: c * (1 - Math.max(0, Math.min(100, value)) / 100) };
+  const circle = { cx: size / 2, cy: size / 2, r, fill: 'none', transform: `rotate(-90 ${size / 2} ${size / 2})` };
+  return (
+    <span className={'ring ' + (kind ?? '')} style={{ width: size, height: size }}>
+      <svg width={size} height={size} aria-hidden="true">
+        <circle {...circle} className="ring-bg" strokeWidth={stroke} />
+        {color && <circle {...circle} {...dash} className="ring-edge" strokeWidth={stroke + 2} />}
+        <circle {...circle} {...dash} className="ring-fg" strokeWidth={stroke} strokeLinecap={color ? 'butt' : 'round'} style={color ? { stroke: color } : undefined} />
+      </svg>
+      {children != null && <span className="ring-label">{children}</span>}
+    </span>
+  );
+}
 
 export const Bar = ({ value, kind }: { value: number; kind?: string }) => (
   <div className={'bar ' + (kind ?? '')}><div style={{ width: `${Math.max(0, Math.min(100, value))}%` }} /></div>
