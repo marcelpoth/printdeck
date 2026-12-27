@@ -16,6 +16,7 @@ import { readiness, startJob, runSchedule, syncSpools } from './queue.ts';
 import { addFile, cleanName, storagePath, queueFile, scanInbox, INBOX_DIR } from './library.ts';
 import { nextJobFor, plateCleared, syncOrder, queueOrder, search } from './flow.ts';
 import { startExtras, haSync, haStatus, plugEnergy, validPlugHost, PLUG_TYPES, spoolsToDry, dryLimits, quote, listBackups, runBackup, BACKUP_DIR } from './extras.ts';
+import { importTodos, isTodoBundle, listTodos, saveTodo, todosDue } from './todos.ts';
 import { trackState, expireStarting, finalizeJob, setJobFilaments, recalcCosts, requestCancel } from './jobs.ts';
 
 const PORT = Number(process.env.PORT || 8080);
@@ -256,7 +257,11 @@ setInterval(() => {
   for (const send of listeners) send(JSON.stringify(states));
 }, 1000);
 setInterval(expireStarting, 30_000);
-setInterval(scanInbox, 5000);
+setInterval(() => scanInbox(async (file, name) => {
+  if (!isTodoBundle(name)) return null;
+  const r = await importTodos(file, MAX_UPLOAD);
+  return `took in "${name}": ${r.added} new to-dos, ${r.updated} updated`;
+}), 5000);
 setInterval(() => runSchedule().catch((e) => app.log.error(e)), 20_000);
 
 app.get('/api/events', (req, reply) => {
@@ -356,6 +361,24 @@ app.get('/api/files/:id/download', async (req: any, reply) => {
     .header('Content-Length', fs.statSync(f.path).size)
     .header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(f.name)}`)
     .send(fs.createReadStream(f.path));
+});
+
+// ---------- To-dos ----------
+app.get('/api/todos', async () => listTodos());
+app.post('/api/todos', async (req: any) => ({ id: saveTodo(null, req.body) }));
+app.put('/api/todos/:id', async (req: any) => (saveTodo(req.params.id, req.body), { ok: true }));
+app.delete('/api/todos/:id', async (req: any) => (run('DELETE FROM todos WHERE id = ?', req.params.id), { ok: true }));
+app.post('/api/todos/import', async (req: any) => {
+  const part = await req.file();
+  if (!part) throw fail(400, 'No file received');
+  const temp = storagePath('import.zip');
+  try {
+    await pipeline(part.file, fs.createWriteStream(temp));
+    if (part.file.truncated) throw fail(413, 'This file is larger than the upload limit');
+    return await importTodos(temp, MAX_UPLOAD);
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
 });
 
 // ---------- Jobs: queue and history ----------
@@ -643,6 +666,8 @@ app.get('/api/dashboard', async () => {
     queued: get("SELECT COUNT(*) n FROM jobs WHERE status = 'queued'").n,
     to_review: get("SELECT COUNT(*) n FROM jobs WHERE reviewed = 0 AND status IN ('done', 'failed', 'cancelled')").n,
     open_orders: get("SELECT COUNT(*) n FROM orders WHERE status IN ('accepted', 'in_progress')").n,
+    todos_due: todosDue(),
+    todos_open: get('SELECT COUNT(*) n FROM todos WHERE done_at IS NULL').n,
     recent: all(`${JOB_SELECT} WHERE j.status IN ('done', 'failed', 'cancelled') ORDER BY j.finished_at DESC LIMIT 6`),
   };
 });

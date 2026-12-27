@@ -67,7 +67,10 @@ const seen = new Map<string, string>(); // name -> size and time at the last loo
 const failed = new Map<string, string>();
 let scanning = false;
 
-export async function scanInbox() {
+/** Handles files in the inbox that are not models, such as batches of to-dos. Returns what was done, or null to leave the file to the library. */
+type InboxHandler = (file: string, name: string) => Promise<string | null>;
+
+export async function scanInbox(handle?: InboxHandler) {
   if (scanning) return;
   scanning = true;
   try {
@@ -82,6 +85,13 @@ export async function scanInbox() {
       if (seen.get(name) !== mark || Date.now() - st.mtimeMs < SETTLE_MS || !st.size) { seen.set(name, mark); continue; }
       if (failed.get(name) === mark) continue;
       try {
+        const handled = await handle?.(full, name);
+        if (handled) {
+          fs.rmSync(full, { force: true });
+          seen.delete(name);
+          console.log(`Inbox: ${handled}`);
+          continue;
+        }
         const id = await adoptFile(full, cleanName(name));
         seen.delete(name);
         const file = get('SELECT printable FROM files WHERE id = ?', id);
