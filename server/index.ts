@@ -5,7 +5,7 @@ import fastifyStatic from '@fastify/static';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { all, get, run, tx, db, getSettings, getSetting, setSetting, DATA_DIR, FILES_DIR, THUMBS_DIR } from './db.ts';
 import { printers, ACTIVE_STATES } from './bambu.ts';
 import { cameraFrame, cameraProblem, stopCamera } from './camera.ts';
@@ -64,10 +64,18 @@ function whoIs(req: any): { role: 'admin' | 'viewer'; user_id: number | null; us
 const isAuthed = (req: any) => !!whoIs(req);
 // Read-only accounts cannot change anything, and cannot read backups or the list of users.
 const ADMIN_ONLY_GET = /^\/api\/(backup|backups|users)(\/|\?|$)/;
+// The upload key lets another program on the network add batches of to-dos, and nothing else. Only its hash is stored.
+const sha256 = (s: string) => createHash('sha256').update(s).digest();
+function hasUploadKey(req: any) {
+  const stored = getSetting('secret_upload_key');
+  const sent = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
+  return !!stored && !!sent && req.method === 'POST' && req.routeOptions?.url === '/api/todos/import' && timingSafeEqual(Buffer.from(stored, 'hex'), sha256(sent));
+}
 let loginFails: number[] = [];
 
 app.addHook('preHandler', async (req) => {
   if (!req.url.startsWith('/api/') || req.url.startsWith('/api/auth/') || req.url.startsWith('/api/public/')) return;
+  if (hasUploadKey(req)) return;
   const who = whoIs(req);
   if (!who) throw fail(401, 'Not signed in');
   if (who.role !== 'admin' && (req.method !== 'GET' || ADMIN_ONLY_GET.test(req.url))) throw fail(403, 'This account can only view. Ask the owner for an account that can make changes.');
@@ -368,6 +376,13 @@ app.get('/api/todos', async () => listTodos());
 app.post('/api/todos', async (req: any) => ({ id: saveTodo(null, req.body) }));
 app.put('/api/todos/:id', async (req: any) => (saveTodo(req.params.id, req.body), { ok: true }));
 app.delete('/api/todos/:id', async (req: any) => (run('DELETE FROM todos WHERE id = ?', req.params.id), { ok: true }));
+// Making a new upload key replaces the old one. It is shown once.
+app.post('/api/upload-key', async () => {
+  const key = 'pd_' + randomBytes(24).toString('hex');
+  setSetting('secret_upload_key', sha256(key).toString('hex'));
+  return { key };
+});
+app.delete('/api/upload-key', async () => (setSetting('secret_upload_key', ''), { ok: true }));
 app.post('/api/todos/import', async (req: any) => {
   const part = await req.file();
   if (!part) throw fail(400, 'No file received');
@@ -696,7 +711,7 @@ const SETTING_KEYS = ['auto_dispatch', 'labour_rate', 'dry_limits', 'backup_auto
   'business_name', 'business_address', 'business_payment', 'business_logo', 'app_url', 'inbox_queue', 'auto_spools', 'currency', 'kwh_price', 'vat_rate', 'markup_pct', 'notify_done', 'notify_failed', 'notify_low',
   'notify_ntfy_url', 'notify_discord_url', 'notify_webhook_url', 'notify_email_to', 'smtp_host', 'smtp_port', 'smtp_user', 'smtp_from'];
 // The SMTP password is write-only: the app reports whether one is saved, never the value.
-const publicSettings = () => ({ inbox_dir: INBOX_DIR, backup_dir: BACKUP_DIR, ha_status: haStatus, ...getSettings(), smtp_pass_set: getSetting('secret_smtp_pass') ? 1 : 0, ha_mqtt_pass_set: getSetting('secret_ha_mqtt_pass') ? 1 : 0 });
+const publicSettings = () => ({ inbox_dir: INBOX_DIR, backup_dir: BACKUP_DIR, ha_status: haStatus, ...getSettings(), upload_key_set: getSetting('secret_upload_key') ? 1 : 0, smtp_pass_set: getSetting('secret_smtp_pass') ? 1 : 0, ha_mqtt_pass_set: getSetting('secret_ha_mqtt_pass') ? 1 : 0 });
 // Viewers get the settings the pages need, without notification addresses or server details.
 app.get('/api/settings', async (req) => {
   const all = publicSettings() as Record<string, any>;

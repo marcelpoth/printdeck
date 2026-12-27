@@ -103,6 +103,12 @@ It holds `todos.json` and any model files the to-dos refer to, which are added t
   "steps": [{ "group": "Fit checks", "text": "The shade clips on by hand" }] }] }
 ```
 
+Another program can send a batch file with an upload key, made under Settings → Workflow. The key can do nothing else:
+
+```bash
+curl -H "Authorization: Bearer $KEY" -F file=@batch.todo.zip http://<truenas-ip>:8080/api/todos/import
+```
+
 `ref` identifies a to-do. Importing the same one again updates it and keeps ticked steps, notes and whether it is done.
 
 ## Development
