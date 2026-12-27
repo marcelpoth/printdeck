@@ -102,7 +102,7 @@ export const STATUS_LABEL: Record<string, string> = {
 };
 export const Status = ({ value }: { value: string }) => <Badge kind={STATUS_KIND[value]}>{STATUS_LABEL[value] ?? value}</Badge>;
 
-export const Empty = ({ children }: { children: ReactNode }) => <div className="empty"><span className="empty-icon"><Icon name="empty" size={22} /></span><div>{children}</div></div>;
+export const Empty = ({ children }: { children: ReactNode }) => <div className="empty"><span className="empty-icon"><Icon name="empty" size={24} /></span><div>{children}</div></div>;
 
 /** A circular gauge. With `color` it doubles as a picture of a spool: the arc is the filament that is left. */
 export function Ring({ value, size = 56, stroke = 6, color, kind, children }: { value: number; size?: number; stroke?: number; color?: string | null; kind?: string; children?: ReactNode }) {

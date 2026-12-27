@@ -110,7 +110,7 @@ export function App() {
         <nav>
           {NAV.map(([k, label]) => (
             <a key={k} href={'#/' + k} className={section === k ? 'active' : ''}>
-              <Icon name={k || 'dashboard'} /><span>{label}</span>{counts[k] > 0 && <em title="Needs attention">{counts[k]}</em>}
+              <Icon name={k || "dashboard"} size={24} /><span>{label}</span>{counts[k] > 0 && <em title="Needs attention">{counts[k]}</em>}
             </a>
           ))}
         </nav>
@@ -122,9 +122,9 @@ export function App() {
       {menu && <div className="scrim" onClick={() => setMenu(false)} />}
       <main>
         <div className="topbar">
-          <button className="icon" onClick={() => setMenu(!menu)} aria-label="Menu"><Icon name="menu" size={22} /></button>
+          <button className="icon" onClick={() => setMenu(!menu)} aria-label="Menu"><Icon name="menu" size={24} /></button>
           <span className="brand"><img src="/favicon.svg" alt="" /> PrintDeck</span>
-          <button className="icon" onClick={() => setSearching(true)} aria-label="Search"><Icon name="search" size={20} /></button>
+          <button className="icon" onClick={() => setSearching(true)} aria-label="Search"><Icon name="search" size={24} /></button>
         </div>
         {page}
       </main>

@@ -43,7 +43,7 @@ export function PrinterCard({ printer, state }: { printer: any; state?: PState }
       </div>
       {active ? (
         <div className="pc-body">
-          <Ring value={state!.percent} size={64} stroke={7} kind={state!.gcode_state === 'PAUSE' ? 'warn' : ''}>{Math.round(state!.percent)}%</Ring>
+          <Ring value={state!.percent} size={64} stroke={8} kind={state!.gcode_state === 'PAUSE' ? 'warn' : ''}>{Math.round(state!.percent)}%</Ring>
           <div className="grow">
             <div className="job-name">{state!.job_name || 'Print job'}</div>
             <small className="muted">Layer {state!.layer} of {state!.total_layers}</small><br />
@@ -184,7 +184,7 @@ export function PrinterDetail({ id }: { id: number }) {
           <h3>{active ? s!.job_name || 'Print job' : 'Status'}</h3>
           {active ? (
             <div className="pc-body">
-              <Ring value={s!.percent} size={92} stroke={9} kind={s!.gcode_state === 'PAUSE' ? 'warn' : ''}>{Math.round(s!.percent)}%</Ring>
+              <Ring value={s!.percent} size={96} stroke={8} kind={s!.gcode_state === 'PAUSE' ? 'warn' : ''}>{Math.round(s!.percent)}%</Ring>
               <div className="grow"><b className="big-num">{remaining(s!.remaining_min)}</b><br /><span className="muted">Layer {s!.layer} of {s!.total_layers}</span></div>
             </div>
           ) : <p className="muted">{s?.online ? 'No print in progress.' : 'Offline.'}</p>}

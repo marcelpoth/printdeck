@@ -62,7 +62,7 @@ function Reorder({ spools, onRestock }: { spools: any[]; onRestock: (s: any) => 
   };
   return (
     <>
-      <div className="row" style={{ marginBottom: 10 }}><span className="muted">{list.length} filament{list.length === 1 ? '' : 's'} to reorder</span><button onClick={copy}>Copy list</button></div>
+      <div className="row" style={{ marginBottom: 16 }}><span className="muted">{list.length} filament{list.length === 1 ? '' : 's'} to reorder</span><button onClick={copy}>Copy list</button></div>
       <div className="table-wrap">
         <table>
           <thead><tr><th>Filament</th><th>Material</th><th>In stock</th><th className="num">Last price</th><th /><th /></tr></thead>
@@ -123,9 +123,9 @@ export function Filament({ view, id }: { view?: string; id?: number }) {
                 const low = s.remaining_g <= s.low_g;
                 return (
                   <tr key={s.id} className={'click' + (s.archived ? ' faded' : '')} onClick={() => setEdit(s)}>
-                    <td><div className="spool-cell"><Ring value={pct} size={34} stroke={7} color={s.color_hex || '#888888'} /><div><b>{[s.brand, s.name].filter(Boolean).join(' ') || s.material}</b>{s.rfid_uuid && <> <Badge kind="info">RFID</Badge></>}<br /><small className="muted">{s.color_name || s.color_hex}</small></div></div></td>
+                    <td><div className="spool-cell"><Ring value={pct} size={32} stroke={6} color={s.color_hex || '#888888'} /><div><b>{[s.brand, s.name].filter(Boolean).join(' ') || s.material}</b>{s.rfid_uuid && <> <Badge kind="info">RFID</Badge></>}<br /><small className="muted">{s.color_name || s.color_hex}</small></div></div></td>
                     <td>{s.material}</td>
-                    <td style={{ minWidth: 150 }}><Bar value={pct} kind={low ? 'bad' : ''} /><small>{grams(s.remaining_g)} of {grams(s.initial_g)} {low && !s.archived && <Badge kind="bad">Low</Badge>}</small></td>
+                    <td style={{ minWidth: 152 }}><Bar value={pct} kind={low ? 'bad' : ''} /><small>{grams(s.remaining_g)} of {grams(s.initial_g)} {low && !s.archived && <Badge kind="bad">Low</Badge>}</small></td>
                     <td className="num">{money(s.price)}</td>
                     <td className="num">{s.initial_g ? money((s.price / s.initial_g) * 1000) : ''}</td>
                     <td>{s.printer_id ? `${s.printer_name} · ${slotName(s.ams_id, s.tray_id)}` : <span className="muted">–</span>}</td>
