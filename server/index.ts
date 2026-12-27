@@ -15,6 +15,7 @@ import { loadErrorTexts } from './errors.ts';
 import { readiness, startJob, runSchedule, syncSpools } from './queue.ts';
 import { addFile, cleanName, storagePath, queueFile, scanInbox, INBOX_DIR } from './library.ts';
 import { nextJobFor, plateCleared, syncOrder, queueOrder, search } from './flow.ts';
+import { startExtras, haSync, haStatus, plugEnergy, validPlugHost, PLUG_TYPES, spoolsToDry, dryLimits, quote, listBackups, runBackup, BACKUP_DIR } from './extras.ts';
 import { trackState, expireStarting, finalizeJob, setJobFilaments, recalcCosts, requestCancel } from './jobs.ts';
 
 const PORT = Number(process.env.PORT || 8080);
@@ -37,31 +38,44 @@ app.setErrorHandler((err: any, _req, reply) => {
 
 // ---------- Auth ----------
 const hashPassword = (pw: string, salt = randomBytes(16).toString('hex')) => `${salt}:${scryptSync(pw, salt, 64).toString('hex')}`;
-function checkPassword(pw: string) {
-  const stored = getSetting('secret_password');
+const matches = (pw: string, stored?: string) => {
   if (!stored) return false;
   const [salt, hash] = stored.split(':');
   return timingSafeEqual(Buffer.from(hash, 'hex'), scryptSync(pw, salt, 64));
-}
+};
+const checkPassword = (pw: string) => matches(pw, getSetting('secret_password'));
 if (!getSetting('secret_password') && process.env.ADMIN_PASSWORD) setSetting('secret_password', hashPassword(process.env.ADMIN_PASSWORD));
 
-function newSession(reply: any) {
+function newSession(reply: any, userId: number | null = null) {
   const token = randomBytes(32).toString('hex');
-  run('INSERT INTO sessions (token, expires) VALUES (?, ?)', token, Date.now() + SESSION_DAYS * 86400_000);
+  run('INSERT INTO sessions (token, expires, user_id) VALUES (?, ?, ?)', token, Date.now() + SESSION_DAYS * 86400_000, userId);
   reply.setCookie('pd_session', token, { path: '/', httpOnly: true, sameSite: 'lax', maxAge: SESSION_DAYS * 86400 });
 }
-const isAuthed = (req: any) => {
+/** Who is signed in: the owner (the first password set up), or an added user with the role "admin" or "viewer". */
+function whoIs(req: any): { role: 'admin' | 'viewer'; user_id: number | null; username: string | null } | null {
   const t = req.cookies?.pd_session;
-  return !!t && !!get('SELECT 1 FROM sessions WHERE token = ? AND expires > ?', t, Date.now());
-};
+  const s = t ? get('SELECT user_id FROM sessions WHERE token = ? AND expires > ?', t, Date.now()) : null;
+  if (!s) return null;
+  if (s.user_id == null) return { role: 'admin', user_id: null, username: null };
+  const u = get('SELECT id, username, role FROM users WHERE id = ?', s.user_id);
+  return u ? { role: u.role === 'admin' ? 'admin' : 'viewer', user_id: u.id, username: u.username } : null;
+}
+const isAuthed = (req: any) => !!whoIs(req);
+// Read-only accounts cannot change anything, and cannot read backups or the list of users.
+const ADMIN_ONLY_GET = /^\/api\/(backup|backups|users)(\/|\?|$)/;
 let loginFails: number[] = [];
 
 app.addHook('preHandler', async (req) => {
-  if (!req.url.startsWith('/api/') || req.url.startsWith('/api/auth/')) return;
-  if (!isAuthed(req)) throw fail(401, 'Not signed in');
+  if (!req.url.startsWith('/api/') || req.url.startsWith('/api/auth/') || req.url.startsWith('/api/public/')) return;
+  const who = whoIs(req);
+  if (!who) throw fail(401, 'Not signed in');
+  if (who.role !== 'admin' && (req.method !== 'GET' || ADMIN_ONLY_GET.test(req.url))) throw fail(403, 'This account can only view. Ask the owner for an account that can make changes.');
 });
 
-app.get('/api/auth/status', async (req) => ({ setup: !!getSetting('secret_password'), authed: isAuthed(req) }));
+app.get('/api/auth/status', async (req) => {
+  const who = whoIs(req);
+  return { setup: !!getSetting('secret_password'), authed: !!who, role: who?.role ?? null, username: who?.username ?? null };
+});
 app.post('/api/auth/setup', async (req: any, reply) => {
   if (getSetting('secret_password')) throw fail(400, 'A password is already set');
   if (String(req.body?.password || '').length < 8) throw fail(400, 'Use at least 8 characters');
@@ -72,11 +86,14 @@ app.post('/api/auth/setup', async (req: any, reply) => {
 app.post('/api/auth/login', async (req: any, reply) => {
   loginFails = loginFails.filter((t) => Date.now() - t < 5 * 60_000);
   if (loginFails.length >= 8) throw fail(429, 'Too many attempts. Try again in a few minutes.');
-  if (!checkPassword(String(req.body?.password || ''))) {
+  const username = String(req.body?.username || '').trim();
+  const pw = String(req.body?.password || '');
+  const user = username ? get('SELECT id, password FROM users WHERE username = ?', username) : null;
+  if (username ? !matches(pw, user?.password) : !checkPassword(pw)) {
     loginFails.push(Date.now());
-    throw fail(401, 'Wrong password');
+    throw fail(401, username ? 'Wrong user name or password' : 'Wrong password');
   }
-  newSession(reply);
+  newSession(reply, user?.id ?? null);
   return { ok: true };
 });
 app.post('/api/auth/logout', async (req: any, reply) => {
@@ -85,10 +102,42 @@ app.post('/api/auth/logout', async (req: any, reply) => {
   return { ok: true };
 });
 app.post('/api/password', async (req: any) => {
-  if (!checkPassword(String(req.body?.current || ''))) throw fail(400, 'Current password is wrong');
+  const who = whoIs(req)!;
+  const stored = who.user_id == null ? getSetting('secret_password') : get('SELECT password FROM users WHERE id = ?', who.user_id)?.password;
+  if (!matches(String(req.body?.current || ''), stored)) throw fail(400, 'Current password is wrong');
   if (String(req.body?.password || '').length < 8) throw fail(400, 'Use at least 8 characters');
-  setSetting('secret_password', hashPassword(req.body.password));
-  run('DELETE FROM sessions WHERE token != ?', req.cookies.pd_session);
+  if (who.user_id == null) {
+    setSetting('secret_password', hashPassword(req.body.password));
+    run('DELETE FROM sessions WHERE token != ? AND user_id IS NULL', req.cookies.pd_session);
+  } else {
+    run('UPDATE users SET password = ? WHERE id = ?', hashPassword(req.body.password), who.user_id);
+    run('DELETE FROM sessions WHERE token != ? AND user_id = ?', req.cookies.pd_session, who.user_id);
+  }
+  return { ok: true };
+});
+// Extra accounts. Passwords are stored hashed and never sent back.
+app.get('/api/users', async () => all('SELECT id, username, role, created_at FROM users ORDER BY username'));
+app.post('/api/users', async (req: any) => {
+  const b = req.body ?? {};
+  const username = String(b.username || '').trim();
+  if (!/^[\w.@-]{2,40}$/.test(username)) throw fail(400, 'Use 2 to 40 letters, digits, dots or dashes for the user name');
+  if (String(b.password || '').length < 8) throw fail(400, 'Use at least 8 characters for the password');
+  if (get('SELECT 1 FROM users WHERE username = ?', username)) throw fail(400, 'That user name is taken');
+  return { id: Number(run('INSERT INTO users (username, password, role) VALUES (?, ?, ?)', username, hashPassword(b.password), b.role === 'admin' ? 'admin' : 'viewer').lastInsertRowid) };
+});
+app.put('/api/users/:id', async (req: any) => {
+  const b = req.body ?? {};
+  if (b.role) run('UPDATE users SET role = ? WHERE id = ?', b.role === 'admin' ? 'admin' : 'viewer', req.params.id);
+  if (b.password) {
+    if (String(b.password).length < 8) throw fail(400, 'Use at least 8 characters for the password');
+    run('UPDATE users SET password = ? WHERE id = ?', hashPassword(b.password), req.params.id);
+    run('DELETE FROM sessions WHERE user_id = ?', req.params.id);
+  }
+  return { ok: true };
+});
+app.delete('/api/users/:id', async (req: any) => {
+  run('DELETE FROM sessions WHERE user_id = ?', req.params.id);
+  run('DELETE FROM users WHERE id = ?', req.params.id);
   return { ok: true };
 });
 
@@ -118,7 +167,11 @@ crud('customers', 'customers', ['name', 'email', 'phone', 'address', 'notes'], '
 crud('parts', 'parts', ['name', 'category', 'qty', 'min_qty', 'price', 'location', 'compatible', 'notes'], 'SELECT * FROM parts ORDER BY category, name');
 
 // ---------- Printers ----------
-const PRINTER_FIELDS = ['name', 'model', 'ip', 'serial', 'access_code', 'camera', 'enabled', 'power_watts', 'hourly_rate', 'print_hours', 'notes'];
+const PRINTER_FIELDS = ['name', 'model', 'ip', 'serial', 'access_code', 'camera', 'enabled', 'power_watts', 'hourly_rate', 'print_hours', 'notes', 'timelapse', 'watch', 'plug_type', 'plug_host'];
+function checkPlug(b: any) {
+  if (b?.plug_type && !PLUG_TYPES.includes(b.plug_type)) throw fail(400, 'Unknown kind of smart plug');
+  if (b?.plug_host && !validPlugHost(String(b.plug_host).trim())) throw fail(400, 'Enter the plug\'s address as a host name or IP address, without http://');
+}
 const publicPrinter = (p: any) => ({ ...p, access_code: undefined });
 const printerRow = (id: any) => get('SELECT * FROM printers WHERE id = ?', id) ?? (() => { throw fail(404, 'Printer not found'); })();
 
@@ -134,6 +187,7 @@ app.post('/api/printers/:id/plate-clear', async (req: any) => plateCleared(print
 app.get('/api/search', async (req: any) => (String(req.query.q ?? '').trim().length < 2 ? [] : search(String(req.query.q).trim())));
 app.post('/api/printers', async (req: any) => {
   for (const f of ['name', 'ip', 'serial', 'access_code']) if (!req.body?.[f]) throw fail(400, `Missing ${f.replace('_', ' ')}`);
+  checkPlug(req.body);
   const id = insert('printers', PRINTER_FIELDS, req.body);
   printers.sync(printerRow(id));
   return { id };
@@ -141,6 +195,7 @@ app.post('/api/printers', async (req: any) => {
 app.put('/api/printers/:id', async (req: any) => {
   const body = { ...req.body };
   if (!body.access_code) delete body.access_code; // blank means "keep the current code"
+  checkPlug(body);
   update('printers', PRINTER_FIELDS, req.params.id, body);
   if (['ip', 'serial', 'access_code', 'enabled', 'model', 'camera'].some((f) => body[f] !== undefined)) {
     stopCamera(Number(req.params.id));
@@ -169,6 +224,17 @@ app.get('/api/printers/:id/camera.jpg', async (req: any, reply) => {
   const frame = cameraFrame(row);
   if (!frame) return reply.code(503).send({ error: 'No camera image yet', problem: cameraProblem(row.id) });
   return reply.header('Content-Type', 'image/jpeg').header('Cache-Control', 'no-store').send(frame);
+});
+
+// Reads the smart plug once, to check the address.
+app.get('/api/printers/:id/plug', async (req: any) => {
+  const row = printerRow(req.params.id);
+  if (!row.plug_type || !row.plug_host) throw fail(400, 'No smart plug is set for this printer');
+  try {
+    return { kwh: await plugEnergy(row) };
+  } catch (e: any) {
+    throw fail(502, `Could not read the plug: ${e.message}`);
+  }
 });
 
 // Live updates (server-sent events), at most one update per printer per second.
@@ -207,7 +273,7 @@ app.get('/api/events', (req, reply) => {
 });
 
 // ---------- Filament ----------
-const SPOOL_FIELDS = ['buy_url', 'no_reorder', 'brand', 'material', 'name', 'color_name', 'color_hex', 'initial_g', 'remaining_g', 'price', 'low_g', 'location', 'purchased_at', 'notes', 'archived'];
+const SPOOL_FIELDS = ['dried_at', 'empty_g', 'buy_url', 'no_reorder', 'brand', 'material', 'name', 'color_name', 'color_hex', 'initial_g', 'remaining_g', 'price', 'low_g', 'location', 'purchased_at', 'notes', 'archived'];
 crud('spools', 'spools', SPOOL_FIELDS, 'SELECT s.*, p.name printer_name FROM spools s LEFT JOIN printers p ON p.id = s.printer_id ORDER BY s.archived, s.material, s.brand, s.color_name, s.id', (body) => {
   // "quantity" adds several identical spools in one go, e.g. a multi-spool order.
   const quantity = Math.round(Number(body?.quantity ?? 1));
@@ -215,6 +281,8 @@ crud('spools', 'spools', SPOOL_FIELDS, 'SELECT s.*, p.name printer_name FROM spo
   const ids = tx(() => Array.from({ length: quantity }, () => insert('spools', SPOOL_FIELDS, body)));
   return { id: ids[0], ids };
 });
+app.get('/api/drying', async () => ({ limits: dryLimits(), spools: spoolsToDry().map((s) => ({ id: s.id, dry_limit: s.dry_limit, dry_days: s.dry_days, dry_due: s.dry_due })) }));
+app.post('/api/spools/:id/dried', async (req: any) => (run('UPDATE spools SET dried_at = ? WHERE id = ?', new Date().toISOString(), req.params.id), { ok: true }));
 app.post('/api/spools/:id/assign', async (req: any) => {
   const { printer_id = null, ams_id = null, tray_id = null } = req.body ?? {};
   tx(() => {
@@ -228,7 +296,7 @@ app.post('/api/spools/:id/assign', async (req: any) => {
 const fileRow = (id: any) => get('SELECT * FROM files WHERE id = ?', id) ?? (() => { throw fail(404, 'File not found'); })();
 const publicFile = (f: any) => ({ ...f, path: undefined, plates: JSON.parse(f.plates), thumb: !!f.thumb });
 
-app.get('/api/files', async () => all('SELECT f.*, p.name project_name FROM files f LEFT JOIN projects p ON p.id = f.project_id ORDER BY f.id DESC').map(publicFile));
+app.get('/api/files', async () => all("SELECT f.*, p.name project_name, (SELECT COUNT(*) FROM jobs j WHERE j.file_id = f.id AND j.status = 'done') printed, (SELECT COUNT(*) FROM jobs j WHERE j.file_id = f.id AND j.status IN ('queued', 'starting', 'printing')) waiting FROM files f LEFT JOIN projects p ON p.id = f.project_id ORDER BY f.id DESC").map(publicFile));
 app.post('/api/files', async (req: any) => {
   const ids: number[] = [];
   let projectId: any = null;
@@ -250,7 +318,24 @@ app.post('/api/files', async (req: any) => {
   if (!ids.length) throw fail(400, 'No file received');
   return { ids };
 });
-app.put('/api/files/:id', async (req: any) => (update('files', ['name', 'tags', 'project_id', 'notes'], req.params.id, req.body), { ok: true }));
+// A new version of a file: kept next to the earlier ones, which stay linked to the prints made from them.
+app.post('/api/files/:id/version', async (req: any) => {
+  const old = fileRow(req.params.id);
+  const root = old.version_of ?? old.id;
+  let id = 0;
+  for await (const part of req.parts()) {
+    if (part.type !== 'file' || id) continue;
+    const name = cleanName(part.filename);
+    const stored = storagePath(name);
+    await pipeline(part.file, fs.createWriteStream(stored));
+    id = await addFile(stored, name, old.project_id);
+  }
+  if (!id) throw fail(400, 'No file received');
+  const next = get('SELECT COALESCE(MAX(version), 1) + 1 v FROM files WHERE id = ? OR version_of = ?', root, root).v;
+  run('UPDATE files SET version_of = ?, version = ?, tags = ?, project_qty = ? WHERE id = ?', root, next, old.tags, old.project_qty, id);
+  return { id, version: next };
+});
+app.put('/api/files/:id', async (req: any) => (update('files', ['name', 'tags', 'project_id', 'project_qty', 'notes'], req.params.id, req.body), { ok: true }));
 app.delete('/api/files/:id', async (req: any) => {
   const f = fileRow(req.params.id);
   run('DELETE FROM files WHERE id = ?', f.id);
@@ -277,7 +362,7 @@ app.get('/api/files/:id/download', async (req: any, reply) => {
 const JOB_SELECT = `SELECT j.*, p.name printer_name, o.number order_number, (f.thumb IS NOT NULL OR j.thumb IS NOT NULL) has_thumb
   FROM jobs j LEFT JOIN printers p ON p.id = j.printer_id LEFT JOIN orders o ON o.id = j.order_id LEFT JOIN files f ON f.id = j.file_id`;
 const jobRow = (id: any) => get('SELECT * FROM jobs WHERE id = ?', id) ?? (() => { throw fail(404, 'Job not found'); })();
-const withFilaments = (j: any) => ({ ...j, ams_snapshot: undefined, plate_info: undefined, thumb: undefined, filaments: all('SELECT * FROM job_filaments WHERE job_id = ?', j.id) });
+const withFilaments = (j: any) => ({ ...j, ams_snapshot: undefined, plate_info: undefined, thumb: undefined, snapshot: !!j.snapshot, timelapse: !!j.timelapse, energy_start: undefined, filaments: all('SELECT * FROM job_filaments WHERE job_id = ?', j.id) });
 
 app.get('/api/jobs', async (req: any) => {
   const active = req.query.view !== 'history';
@@ -292,6 +377,13 @@ app.get('/api/jobs/:id/thumb', async (req: any, reply) => {
   if (!thumb || !fs.existsSync(thumb)) throw fail(404, 'No thumbnail');
   return reply.header('Content-Type', 'image/png').header('Cache-Control', 'private, max-age=86400').send(fs.createReadStream(thumb));
 });
+const media = (kind: 'snapshot' | 'timelapse', type: string) => async (req: any, reply: any) => {
+  const file = jobRow(req.params.id)[kind];
+  if (!file || !fs.existsSync(file)) throw fail(404, 'Not available');
+  return reply.header('Content-Type', type).header('Content-Length', fs.statSync(file).size).header('Cache-Control', 'private, max-age=86400').send(fs.createReadStream(file));
+};
+app.get('/api/jobs/:id/snapshot.jpg', media('snapshot', 'image/jpeg'));
+app.get('/api/jobs/:id/timelapse.mp4', media('timelapse', 'video/mp4'));
 app.post('/api/jobs', async (req: any) => {
   const b = req.body ?? {};
   const file = fileRow(b.file_id);
@@ -344,7 +436,7 @@ app.delete('/api/jobs/:id', async (req: any) => {
   setJobFilaments(job.id, [], ''); // returns the filament to the spools
   if (job.printer_id && job.finished_at) run('UPDATE printers SET print_hours = MAX(0, print_hours - ?) WHERE id = ?', job.duration_s / 3600, job.printer_id);
   run('DELETE FROM jobs WHERE id = ?', job.id);
-  if (job.thumb) fs.rmSync(job.thumb, { force: true });
+  for (const f of [job.thumb, job.snapshot, job.timelapse]) if (f) fs.rmSync(f, { force: true });
   return { ok: true };
 });
 app.post('/api/jobs/:id/start', async (req: any) => {
@@ -428,6 +520,54 @@ app.post('/api/orders/:id/queue', async (req: any) => {
   return { added };
 });
 app.delete('/api/orders/:id', async (req: any) => (run('DELETE FROM orders WHERE id = ?', req.params.id), { ok: true }));
+app.post('/api/quote', async (req: any) => quote(req.body ?? {}));
+// A link the customer can open without signing in. It shows the order's status only, no prices.
+app.post('/api/orders/:id/share', async (req: any) => {
+  const o = get('SELECT id, public_token FROM orders WHERE id = ?', req.params.id);
+  if (!o) throw fail(404, 'Order not found');
+  const token = o.public_token ?? randomBytes(18).toString('base64url');
+  run('UPDATE orders SET public_token = ? WHERE id = ?', token, o.id);
+  return { token };
+});
+app.delete('/api/orders/:id/share', async (req: any) => (run('UPDATE orders SET public_token = NULL WHERE id = ?', req.params.id), { ok: true }));
+app.get('/api/public/order/:token', async (req: any) => {
+  const token = String(req.params.token);
+  const o = token.length >= 20 ? get('SELECT * FROM orders WHERE public_token = ?', token) : null;
+  if (!o) throw fail(404, 'This link is not valid any more');
+  const jobs = all('SELECT status, progress FROM jobs WHERE order_id = ?', o.id);
+  const n = (...s: string[]) => jobs.filter((j) => s.includes(j.status)).length;
+  return {
+    business: getSetting('business_name') || '', number: o.number, title: o.title, status: o.status, due_date: o.due_date,
+    items: all('SELECT description, qty FROM order_items WHERE order_id = ? ORDER BY id', o.id),
+    prints: { done: n('done'), printing: n('starting', 'printing'), waiting: n('queued'), progress: jobs.find((j) => j.status === 'printing')?.progress ?? null },
+  };
+});
+
+// ---------- Projects: a parts list of files ----------
+const projectParts = (id: any) =>
+  all(`SELECT f.id, f.name, f.printable, f.plates, f.project_qty, f.thumb IS NOT NULL has_thumb,
+    (SELECT COUNT(*) FROM jobs j JOIN files v ON v.id = j.file_id WHERE COALESCE(v.version_of, v.id) = COALESCE(f.version_of, f.id) AND j.status = 'done') printed,
+    (SELECT COUNT(*) FROM jobs j JOIN files v ON v.id = j.file_id WHERE COALESCE(v.version_of, v.id) = COALESCE(f.version_of, f.id) AND j.status IN ('queued', 'starting', 'printing')) waiting
+    FROM files f WHERE f.project_id = ? AND NOT EXISTS (SELECT 1 FROM files n WHERE COALESCE(n.version_of, n.id) = COALESCE(f.version_of, f.id) AND n.version > f.version) ORDER BY f.name`, id)
+    .map((f) => {
+      const plate = JSON.parse(f.plates)[0];
+      return { ...f, plates: undefined, hours: (plate?.prediction_s ?? 0) / 3600, grams: plate?.weight_g ?? 0 };
+    });
+app.get('/api/projects/:id', async (req: any) => {
+  const p = get('SELECT * FROM projects WHERE id = ?', req.params.id);
+  if (!p) throw fail(404, 'Project not found');
+  return { ...p, parts: projectParts(p.id) };
+});
+app.post('/api/projects/:id/queue', async (req: any) =>
+  tx(() => {
+    let added = 0;
+    for (const f of projectParts(req.params.id)) {
+      if (!f.printable) continue;
+      for (let i = f.printed + f.waiting; i < f.project_qty; i++) { queueFile(f.id); added++; }
+    }
+    return { added };
+  }),
+);
 
 // ---------- Maintenance ----------
 const DEFAULT_TASKS: [string, number | null, number | null][] = [
@@ -499,6 +639,7 @@ app.get('/api/dashboard', async () => {
     low_spools: all('SELECT * FROM spools WHERE archived = 0 AND remaining_g <= low_g ORDER BY remaining_g'),
     low_parts: all('SELECT * FROM parts WHERE qty <= min_qty AND min_qty > 0 ORDER BY name'),
     maintenance_due: tasks().filter((t) => t.due),
+    to_dry: spoolsToDry().filter((s) => s.dry_due),
     queued: get("SELECT COUNT(*) n FROM jobs WHERE status = 'queued'").n,
     to_review: get("SELECT COUNT(*) n FROM jobs WHERE reviewed = 0 AND status IN ('done', 'failed', 'cancelled')").n,
     open_orders: get("SELECT COUNT(*) n FROM orders WHERE status IN ('accepted', 'in_progress')").n,
@@ -526,17 +667,28 @@ app.get('/api/stats', async () => ({
      GROUP BY name HAVING failed > 0 ORDER BY failed DESC, prints DESC LIMIT 10`),
   reasons: all("SELECT fail_reason reason, COUNT(*) n, MAX(finished_at) last FROM jobs WHERE status = 'failed' AND fail_reason IS NOT NULL GROUP BY fail_reason ORDER BY n DESC, last DESC LIMIT 10"),
 }));
-const SETTING_KEYS = ['app_url', 'inbox_queue', 'auto_spools', 'currency', 'kwh_price', 'vat_rate', 'markup_pct', 'notify_done', 'notify_failed', 'notify_low',
+const SETTING_KEYS = ['auto_dispatch', 'labour_rate', 'dry_limits', 'backup_auto', 'backup_keep', 'backup_files', 'ha_mqtt_url', 'ha_mqtt_user',
+  'business_name', 'business_address', 'business_payment', 'business_logo', 'app_url', 'inbox_queue', 'auto_spools', 'currency', 'kwh_price', 'vat_rate', 'markup_pct', 'notify_done', 'notify_failed', 'notify_low',
   'notify_ntfy_url', 'notify_discord_url', 'notify_webhook_url', 'notify_email_to', 'smtp_host', 'smtp_port', 'smtp_user', 'smtp_from'];
 // The SMTP password is write-only: the app reports whether one is saved, never the value.
-const publicSettings = () => ({ inbox_dir: INBOX_DIR, ...getSettings(), smtp_pass_set: getSetting('secret_smtp_pass') ? 1 : 0 });
-app.get('/api/settings', async () => publicSettings());
+const publicSettings = () => ({ inbox_dir: INBOX_DIR, backup_dir: BACKUP_DIR, ha_status: haStatus, ...getSettings(), smtp_pass_set: getSetting('secret_smtp_pass') ? 1 : 0, ha_mqtt_pass_set: getSetting('secret_ha_mqtt_pass') ? 1 : 0 });
+// Viewers get the settings the pages need, without notification addresses or server details.
+app.get('/api/settings', async (req) => {
+  const all = publicSettings() as Record<string, any>;
+  if (whoIs(req)?.role === 'admin') return all;
+  return Object.fromEntries(Object.entries(all).filter(([k]) => !/^(notify_.*_url|notify_email_to|smtp_|ha_mqtt_|inbox_dir|backup_dir)/.test(k)));
+});
 app.put('/api/settings', async (req: any) => {
   const b = req.body ?? {};
   for (const k of ['app_url', 'notify_ntfy_url', 'notify_discord_url', 'notify_webhook_url']) {
     if (b[k] && !/^https?:\/\//i.test(String(b[k]).trim())) throw fail(400, 'Addresses must start with http:// or https://');
   }
+  if (b.ha_mqtt_url && !/^mqtts?:\/\/[^\s]+$/i.test(String(b.ha_mqtt_url).trim())) throw fail(400, 'The MQTT address must look like mqtt://192.168.1.10:1883');
+  if (b.business_logo && (!/^data:image\/(png|jpeg|svg\+xml|webp);base64,/.test(b.business_logo) || b.business_logo.length > 400_000)) throw fail(400, 'Use a PNG, JPEG, WebP or SVG logo smaller than 300 kB');
   for (const k of SETTING_KEYS) if (b[k] !== undefined) setSetting(k, String(b[k] ?? '').trim());
+  if (b.ha_mqtt_pass) setSetting('secret_ha_mqtt_pass', String(b.ha_mqtt_pass));
+  if (b.ha_mqtt_pass_clear) setSetting('secret_ha_mqtt_pass', '');
+  haSync();
   if (b.smtp_pass) setSetting('secret_smtp_pass', String(b.smtp_pass));
   if (b.smtp_pass_clear) setSetting('secret_smtp_pass', '');
   return publicSettings();
@@ -552,6 +704,8 @@ app.post('/api/recalculate', async () => {
   for (const j of all("SELECT id FROM jobs WHERE status IN ('done', 'failed', 'cancelled')")) recalcCosts(j.id);
   return { ok: true };
 });
+app.get('/api/backups', async () => ({ dir: BACKUP_DIR, list: listBackups() }));
+app.post('/api/backups', async () => runBackup());
 app.get('/api/backup', async (_req, reply) => {
   const tmp = path.join(DATA_DIR, `backup-${Date.now()}.db`);
   db.exec(`VACUUM INTO '${tmp.replace(/'/g, "''")}'`);
@@ -575,6 +729,7 @@ if (fs.existsSync(WEB_DIR)) {
 run('DELETE FROM sessions WHERE expires < ?', Date.now());
 loadErrorTexts();
 printers.start();
+startExtras();
 await app.listen({ port: PORT, host: '0.0.0.0' });
 console.log(`PrintDeck is running on port ${PORT}, data in ${DATA_DIR}`);
 for (const sig of ['SIGTERM', 'SIGINT'] as const) process.on(sig, () => process.exit(0));

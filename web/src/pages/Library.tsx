@@ -16,7 +16,9 @@ function upload(files: FileList | File[], projectId: string, done: () => void, s
   });
 }
 
-function FileModal({ file, projects, onClose, reload }: { file: any; projects: any[]; onClose: () => void; reload: () => void }) {
+function FileModal({ file, files, projects, onClose, reload }: { file: any; files: any[]; projects: any[]; onClose: () => void; reload: () => void }) {
+  const root = file.version_of ?? file.id;
+  const versions = files.filter((x) => (x.version_of ?? x.id) === root).sort((a, b) => b.version - a.version);
   const { data: printers } = useData<any[]>('/printers', []);
   const { data: orders } = useData<any[]>('/orders', []);
   const [v, setV] = useState<any>(file);
@@ -40,6 +42,7 @@ function FileModal({ file, projects, onClose, reload }: { file: any; projects: a
           <Fields values={v} onChange={setV} fields={[
             { key: 'name', label: 'Name', required: true, full: true },
             { key: 'project_id', label: 'Project', type: 'select', options: projects.map((p) => ({ value: p.id, label: p.name })), full: true },
+            ...(v.project_id ? [{ key: 'project_qty', label: 'Needed for the project', type: 'number' as const, step: '1' }] : []),
             { key: 'tags', label: 'Tags', placeholder: 'functional, gift', hint: 'Separate tags with commas.', full: true },
             { key: 'notes', label: 'Notes', type: 'textarea' },
           ]} />
@@ -49,6 +52,21 @@ function FileModal({ file, projects, onClose, reload }: { file: any; projects: a
             <a className="button ghost" href={`/api/files/${file.id}/download`}>Download</a>
             <button className="primary" onClick={save}>Save</button>
           </footer>
+          <div className="subpanel">
+            <h4>Versions</h4>
+            <ul className="list">
+              {versions.map((x) => (
+                <li key={x.id}><span className="grow">{x.id === file.id ? <b>Version {x.version}</b> : <a href={`#/library/${x.id}`} onClick={onClose}>Version {x.version}</a>} <small className="muted">· {day(x.created_at)} · printed {x.printed}×</small></span>{x.id === versions[0].id && <Badge kind="ok">Latest</Badge>}</li>
+              ))}
+            </ul>
+            <label className="button small">Upload a new version<input type="file" hidden onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (!f) return;
+              const form = new FormData();
+              form.append('file', f);
+              attempt(() => api(`/files/${file.id}/version`, { method: 'POST', body: form }).then(reload), 'New version added.').then((ok) => ok && onClose());
+            }} /></label>
+          </div>
           {file.printable ? (
             <div className="subpanel">
               <h4>Add to print queue</h4>
@@ -76,7 +94,7 @@ function ProjectsModal({ projects, onClose, reload }: { projects: any[]; onClose
       <ul className="list">
         {projects.map((p) => (
           <li key={p.id}>
-            <span className="grow">{p.name} <small className="muted">· {p.file_count} files</small></span>
+            <span className="grow"><a href={`#/library/project/${p.id}`} onClick={onClose}>{p.name}</a> <small className="muted">· {p.file_count} files</small></span>
             <button className="ghost small" onClick={() => { const n = prompt('Project name', p.name); if (n) attempt(() => put(`/projects/${p.id}`, { name: n }).then(reload)); }}>Rename</button>
             <button className="ghost small danger" onClick={() => confirm(`Delete project “${p.name}”? Its files stay in the library.`) && attempt(() => del(`/projects/${p.id}`).then(reload))}>Delete</button>
           </li>
@@ -107,7 +125,9 @@ export function Library({ id }: { id?: number }) {
     const f = id ? files.find((x) => x.id === id) : null;
     if (f) setOpen(f);
   }, [id, files.length]);
-  const shown = files.filter((f) => (!project || String(f.project_id) === project) && `${f.name} ${f.tags} ${f.project_name ?? ''}`.toLowerCase().includes(q.toLowerCase()));
+  // Older versions of a file are reached from the newest one.
+  const latest = files.filter((f) => !files.some((n) => (n.version_of ?? n.id) === (f.version_of ?? f.id) && n.version > f.version));
+  const shown = latest.filter((f) => (!project || String(f.project_id) === project) && `${f.name} ${f.tags} ${f.project_name ?? ''}`.toLowerCase().includes(q.toLowerCase()));
   return (
     <div className={drag ? 'dropping' : ''}
       onDragOver={(e) => { e.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)}
@@ -118,6 +138,7 @@ export function Library({ id }: { id?: number }) {
           <option value="">All projects</option>
           {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
+        {project && <a className="button" href={`#/library/project/${project}`}>Parts list</a>}
         <button className="ghost" onClick={() => setManage(true)}>Projects</button>
         <button className="primary" disabled={busy} onClick={() => input.current?.click()}>{busy ? 'Uploading…' : 'Upload files'}</button>
         <input ref={input} type="file" multiple hidden accept=".3mf,.stl,.step,.stp,.obj,.gcode,.scad,.f3d,*/*" onChange={(e) => { upload(e.target.files ?? [], project, both, setBusy); e.target.value = ''; }} />
@@ -129,11 +150,11 @@ export function Library({ id }: { id?: number }) {
             {f.thumb ? <img src={`/api/files/${f.id}/thumb`} alt="" loading="lazy" /> : <div className="thumb-blank">{f.kind.toUpperCase()}</div>}
             <b title={f.name}>{f.name}</b>
             <small className="muted">{f.project_name ? f.project_name + ' · ' : ''}{bytes(f.size)}</small>
-            <div>{f.printable ? <Badge kind="ok">Print-ready</Badge> : null}{String(f.tags).split(',').map((t) => t.trim()).filter(Boolean).map((t) => <Badge key={t} kind="muted">{t}</Badge>)}</div>
+            <div>{f.printable ? <Badge kind="ok">Print-ready</Badge> : null}{f.version > 1 ? <Badge kind="info">v{f.version}</Badge> : null}{String(f.tags).split(',').map((t) => t.trim()).filter(Boolean).map((t) => <Badge key={t} kind="muted">{t}</Badge>)}</div>
           </button>
         ))}
       </div>
-      {open && <FileModal file={open} projects={projects} onClose={() => setOpen(null)} reload={both} />}
+      {open && <FileModal file={open} files={files} projects={projects} onClose={() => setOpen(null)} reload={both} />}
       {manage && <ProjectsModal projects={projects} onClose={() => setManage(false)} reload={both} />}
     </div>
   );

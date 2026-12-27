@@ -36,12 +36,15 @@ export function Dashboard() {
           <div className="grid two">
             <section className="panel">
               <h3>Needs attention</h3>
-              {!d.low_spools.length && !d.maintenance_due.length && !d.low_parts.length && !d.to_review && <p className="muted">Nothing right now.</p>}
+              {!d.low_spools.length && !d.maintenance_due.length && !d.low_parts.length && !d.to_review && !d.to_dry.length && <p className="muted">Nothing right now.</p>}
               <ul className="list">
                 {d.to_review > 0 && <li><a href="#/prints/review">{d.to_review} finished print{d.to_review === 1 ? '' : 's'} to check</a><span className="muted">result, filament, order</span></li>}
                 {d.maintenance_due.map((t: any) => <li key={'m' + t.id}><a href="#/maintenance">Maintenance due: {t.name}</a><span className="muted">{t.printer_name}</span></li>)}
                 {d.low_spools.map((s: any) => (
                   <li key={'s' + s.id}><a href="#/filament"><Swatch color={s.color_hex} /> Low filament: {[s.brand, s.material, s.color_name].filter(Boolean).join(' ')}</a><span className="muted">{grams(s.remaining_g)} left</span></li>
+                ))}
+                {d.to_dry.map((s: any) => (
+                  <li key={'d' + s.id}><a href={`#/filament/spool/${s.id}`}><Swatch color={s.color_hex} /> Dry before use: {[s.brand, s.material, s.color_name].filter(Boolean).join(' ')}</a><span className="muted">{s.dry_days} days out</span></li>
                 ))}
                 {d.low_parts.map((p: any) => <li key={'p' + p.id}><a href="#/maintenance">Low stock: {p.name}</a><span className="muted">{p.qty} left</span></li>)}
               </ul>

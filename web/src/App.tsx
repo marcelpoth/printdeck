@@ -9,6 +9,7 @@ import { Orders } from './pages/Orders';
 import { Maintenance } from './pages/Maintenance';
 import { Settings } from './pages/Settings';
 import { ClearPage, SearchPalette } from './pages/Flow';
+import { OrderPrint, ProjectPage, PublicStatus } from './pages/More';
 import { Icon } from './icons';
 
 const THEMES = ['auto', 'light', 'dark'] as const;
@@ -31,16 +32,20 @@ function useHash() {
 
 function Login({ setup, onDone }: { setup: boolean; onDone: () => void }) {
   const [password, setPassword] = useState('');
+  const [username, setUsername] = useState('');
+  const [named, setNamed] = useState(false);
   return (
     <div className="login">
       <form onSubmit={async (e) => {
         e.preventDefault();
-        if (await attempt(() => post(setup ? '/auth/login' : '/auth/setup', { password }))) onDone();
+        if (await attempt(() => post(setup ? '/auth/login' : '/auth/setup', { password, username: named ? username : '' }))) onDone();
       }}>
         <div className="brand"><img src="/favicon.svg" alt="" /> PrintDeck</div>
         <p>{setup ? 'Sign in to continue.' : 'Welcome. Choose a password to protect this app (at least 8 characters).'}</p>
+        {setup && named && <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="User name" aria-label="User name" autoComplete="username" />}
         <input type="password" autoFocus value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" aria-label="Password" />
         <button className="primary">{setup ? 'Sign in' : 'Set password'}</button>
+        {setup && <button type="button" className="ghost small" onClick={() => setNamed(!named)}>{named ? 'Sign in as the owner' : 'Sign in with a user name'}</button>}
       </form>
       <Toasts />
     </div>
@@ -53,7 +58,7 @@ function Toasts() {
 }
 
 export function App() {
-  const [auth, setAuth] = useState<{ setup: boolean; authed: boolean } | null>(null);
+  const [auth, setAuth] = useState<{ setup: boolean; authed: boolean; role?: string; username?: string } | null>(null);
   const [menu, setMenu] = useState(false);
   const [searching, setSearching] = useState(false);
   const [theme, setTheme] = useState<(typeof THEMES)[number]>(() => (THEMES as readonly string[]).includes(localStorage.getItem('pd-theme') ?? '') ? (localStorage.getItem('pd-theme') as any) : 'auto');
@@ -87,6 +92,7 @@ export function App() {
     return () => clearInterval(t);
   }, [auth?.authed, hash]);
 
+  if (hash.startsWith('status/')) return <PublicStatus token={hash.slice(7)} />;
   if (!auth) return null;
   if (!auth.authed) return <Login setup={auth.setup} onDone={check} />;
 
@@ -96,8 +102,8 @@ export function App() {
     : section === 'clear' ? <ClearPage id={Number(param)} />
     : section === 'filament' ? <Filament view={param} id={Number(sub) || 0} />
     : section === 'prints' ? <Prints key={hash} view={param} id={Number(sub) || 0} />
-    : section === 'library' ? <Library id={Number(param) || 0} />
-    : section === 'orders' ? <Orders id={Number(param) || 0} />
+    : section === 'library' ? (param === 'project' ? <ProjectPage id={Number(sub)} /> : <Library id={Number(param) || 0} />)
+    : section === 'orders' ? (param === 'print' ? <OrderPrint id={Number(sub)} /> : <Orders key={param} id={Number(param) || 0} />)
     : section === 'maintenance' ? <Maintenance />
     : section === 'settings' ? <Settings />
     : <Dashboard />;
@@ -126,6 +132,7 @@ export function App() {
           <span className="brand"><img src="/favicon.svg" alt="" /> PrintDeck</span>
           <button className="icon" onClick={() => setSearching(true)} aria-label="Search"><Icon name="search" size={24} /></button>
         </div>
+        {auth.role === 'viewer' && <div className="notice info no-print">Signed in as {auth.username}. This account can look at everything but cannot change anything.</div>}
         {page}
       </main>
       <SearchPalette open={searching} setOpen={setSearching} />

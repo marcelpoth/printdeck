@@ -50,9 +50,12 @@ export async function adoptFile(source: string, name: string): Promise<number> {
 export function queueFile(fileId: number, extra: { printer_id?: number | null; order_id?: number | null; plate?: number } = {}): number {
   const file = get('SELECT * FROM files WHERE id = ?', fileId);
   const pos = get("SELECT COALESCE(MAX(position), 0) + 1 p FROM jobs WHERE status = 'queued'").p;
-  const plate = extra.plate || JSON.parse(file.plates)[0]?.index || 1;
+  // What worked last time for this file is used again: the plate and the start options. The printer is left open so
+  // that whichever suitable printer is free can take it.
+  const last = get("SELECT plate, options FROM jobs WHERE file_id = ? AND status = 'done' ORDER BY finished_at DESC LIMIT 1", fileId);
+  const plate = extra.plate || last?.plate || JSON.parse(file.plates)[0]?.index || 1;
   return Number(
-    run('INSERT INTO jobs (name, file_id, printer_id, order_id, plate, position) VALUES (?, ?, ?, ?, ?, ?)', file.name.replace(/(\.gcode)?\.3mf$/i, ''), fileId, extra.printer_id ?? null, extra.order_id ?? null, plate, pos).lastInsertRowid,
+    run('INSERT INTO jobs (name, file_id, printer_id, order_id, plate, position, options) VALUES (?, ?, ?, ?, ?, ?, ?)', file.name.replace(/(\.gcode)?\.3mf$/i, ''), fileId, extra.printer_id ?? null, extra.order_id ?? null, plate, pos, last?.options ?? null).lastInsertRowid,
   );
 }
 

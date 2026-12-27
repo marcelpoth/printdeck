@@ -9,6 +9,9 @@ services:
       - "8080:8080" # web UI: http://<truenas-ip>:8080
     volumes:
       - /mnt/tank/apps/printdeck:/data # database, model files and thumbnails
+      # Optional: keep the nightly backups on another dataset
+      # - /mnt/other/printdeck-backups:/backups
     environment:
       TZ: Europe/Stockholm
       # MAX_UPLOAD_MB: "2048"
+      # BACKUP_DIR: /backups

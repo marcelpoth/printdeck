@@ -3,6 +3,7 @@ import { useData, post, put, del, money, grams, slotName, notify } from '../api'
 import { Badge, Bar, Empty, FormModal, PageHead, Ring, Swatch, Tabs } from '../ui';
 import type { Field } from '../ui';
 import { Labels, Prices, SpoolSheet } from './FilamentExtras';
+import { SpoolCare, SwatchWall } from './More';
 
 const MATERIALS = ['PLA', 'PLA-CF', 'PETG', 'PETG-CF', 'ABS', 'ASA', 'TPU', 'PA', 'PA-CF', 'PC', 'PVA', 'Support', 'Other'];
 const FIELDS: Field[] = [
@@ -90,6 +91,9 @@ export function Filament({ view, id }: { view?: string; id?: number }) {
   const [showArchived, setShowArchived] = useState(false);
   const [q, setQ] = useState('');
   const [tab, setTab] = useState('spools');
+  const { data: drying, reload: reloadDrying } = useData<any>('/drying', { spools: [] });
+  const dryOf = (id: number) => drying.spools.find((x: any) => x.id === id);
+  const both = () => { reload(); reloadDrying(); };
   const toReorder = reorderList(spools).length;
   // A new delivery of a known filament: same details, full weight, no slot.
   const restock = (s: any) => setEdit({ ...NEW, brand: s.brand, material: s.material, name: s.name, color_name: s.color_name, color_hex: s.color_hex, price: s.price, initial_g: s.initial_g, remaining_g: s.initial_g, low_g: s.low_g, buy_url: s.buy_url, location: s.location });
@@ -109,7 +113,8 @@ export function Filament({ view, id }: { view?: string; id?: number }) {
       <p className="muted">{active.length} spools · {grams(totalG)} in stock · worth {money(totalValue)}
         {' · '}<label className="inline"><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show archived</label>
       </p>
-      <Tabs value={tab} onChange={setTab} tabs={[['spools', 'Spools'], ['reorder', `Reorder list${toReorder ? ` (${toReorder})` : ''}`], ['prices', 'Price history']]} />
+      <Tabs value={tab} onChange={setTab} tabs={[['spools', 'Spools'], ['reorder', `Reorder list${toReorder ? ` (${toReorder})` : ''}`], ['colours', 'Colours'], ['prices', 'Price history']]} />
+      {tab === 'colours' && <SwatchWall spools={spools} onOpen={setEdit} />}
       {tab === 'reorder' && <Reorder spools={spools} onRestock={restock} />}
       {tab === 'prices' && <Prices spools={spools} />}
       {tab === 'spools' && loaded && !spools.length && <Empty>No spools yet. Add your filament here, then link spools to AMS slots on a printer's page so usage is tracked automatically.</Empty>}
@@ -125,7 +130,7 @@ export function Filament({ view, id }: { view?: string; id?: number }) {
                   <tr key={s.id} className={'click' + (s.archived ? ' faded' : '')} onClick={() => setEdit(s)}>
                     <td><div className="spool-cell"><Ring value={pct} size={32} stroke={6} color={s.color_hex || '#888888'} /><div><b>{[s.brand, s.name].filter(Boolean).join(' ') || s.material}</b>{s.rfid_uuid && <> <Badge kind="info">RFID</Badge></>}<br /><small className="muted">{s.color_name || s.color_hex}</small></div></div></td>
                     <td>{s.material}</td>
-                    <td style={{ minWidth: 152 }}><Bar value={pct} kind={low ? 'bad' : ''} /><small>{grams(s.remaining_g)} of {grams(s.initial_g)} {low && !s.archived && <Badge kind="bad">Low</Badge>}</small></td>
+                    <td style={{ minWidth: 152 }}><Bar value={pct} kind={low ? 'bad' : ''} /><small>{grams(s.remaining_g)} of {grams(s.initial_g)} {low && !s.archived && <Badge kind="bad">Low</Badge>}{dryOf(s.id)?.dry_due && <Badge kind="warn">Dry before use</Badge>}</small></td>
                     <td className="num">{money(s.price)}</td>
                     <td className="num">{s.initial_g ? money((s.price / s.initial_g) * 1000) : ''}</td>
                     <td>{s.printer_id ? `${s.printer_name} · ${slotName(s.ams_id, s.tray_id)}` : <span className="muted">–</span>}</td>
@@ -144,7 +149,9 @@ export function Filament({ view, id }: { view?: string; id?: number }) {
           fields={edit.id ? FIELDS : [...FIELDS.slice(0, 6), QUANTITY, ...FIELDS.slice(6).filter((f) => f.key !== 'archived')]}
           saveLabel={edit.id ? undefined : 'Add'}
           onSave={(v) => (edit.id ? put(`/spools/${edit.id}`, v) : addSpools(v)).then(reload)}
-          onDelete={edit.id ? () => del(`/spools/${edit.id}`).then(reload) : undefined} />
+          onDelete={edit.id ? () => del(`/spools/${edit.id}`).then(reload) : undefined}>
+          {edit.id ? <SpoolCare spool={edit} drying={dryOf(edit.id)} reload={both} onClose={() => setEdit(null)} /> : null}
+        </FormModal>
       )}
     </>
   );
