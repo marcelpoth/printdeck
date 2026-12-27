@@ -28,6 +28,22 @@ Self-hosted 3D print management for Bambu Lab printers. One Docker container, ma
 
 It talks to the printers directly (MQTT, FTPS and the camera stream). It does not use Bambu's cloud.
 
+### More
+
+- **Timelapse and final photo**: per printer, a timelapse of each print and a photo of the result on the print's record (and as a push message with ntfy).
+- **Picture check**: an optional, simple comparison of camera frames that warns when the picture changes sharply or freezes during a print. It is not a trained failure detector and can raise false alarms.
+- **Start by itself**: optionally start the next job when a printer is free, its plate is marked clear and the right filament is loaded. With several printers, a job without a chosen printer goes to the first suitable one. Plate and start options from the last successful print of a file are reused.
+- **Drying and weighing**: per-material limits for how long a spool may sit out before drying, a "Dried today" button, AMS dryness on the printer page, and setting what is left from a scale reading.
+- **Colour overview**: every spool as a ring in its colour, grouped by material.
+- **Price calculator**: price a sliced file from filament, electricity, machine time, your time and markup, and turn it into a quote.
+- **Quotes and invoices**: a printable page with your name, logo and payment details; use the browser's "Save as PDF".
+- **Customer status link**: a page a customer can open without signing in, showing the order's status and items, never prices.
+- **Measured electricity**: read a Shelly or Tasmota plug at the start and end of each print.
+- **File versions and projects**: upload new versions of a file, and give a project a parts list with quantities, progress and "Queue what is missing".
+- **Automatic backups**: a nightly copy of the database (and optionally the model files) to `/data/backups`, or to another dataset mounted at the path in `BACKUP_DIR`.
+- **Home Assistant**: printer status, progress, time left and temperatures over MQTT, found by Home Assistant's MQTT discovery.
+- **Several users**: extra sign-ins with a user name; viewers can look but not change anything.
+
 ## Install on TrueNAS SCALE
 
 1. Create a dataset for the app's data, for example `tank/apps/printdeck`.

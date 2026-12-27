@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useData, usePrinterStates, post, put, del, attempt, isActive, STATE_LABEL, slotName, grams } from '../api';
+import { notify, api, useData, usePrinterStates, post, put, del, attempt, isActive, STATE_LABEL, slotName, grams } from '../api';
 import type { PState, Tray } from '../api';
 import { Badge, Empty, FormModal, Modal, PageHead, Ring, STATUS_KIND, Swatch } from '../ui';
 import type { Field } from '../ui';
@@ -16,6 +16,10 @@ const printerFields = (editing: boolean): Field[] => [
     { value: 'rtsp', label: 'RTSP video (X1 / H2 series)' }, { value: 'off', label: 'Off' }] },
   { key: 'power_watts', label: 'Average power (W)', type: 'number', hint: 'Used for the electricity cost of each print.' },
   { key: 'hourly_rate', label: 'Machine rate per hour', type: 'number', hint: 'Wear and depreciation added to each print.' },
+  { key: 'plug_type', label: 'Smart plug that measures energy', type: 'select', options: [{ value: 'shelly', label: 'Shelly Plus / Gen 2 or newer' }, { value: 'shelly1', label: 'Shelly Plug (first generation)' }, { value: 'tasmota', label: 'Tasmota' }], hint: 'Replaces the estimate with the measured electricity of each print.' },
+  { key: 'plug_host', label: 'Address of the plug', placeholder: '192.168.1.60', hint: 'The plug must allow reading without a password.' },
+  { key: 'timelapse', label: 'Make a timelapse of every print', type: 'checkbox' },
+  { key: 'watch', label: 'Warn me when the camera picture looks wrong', type: 'checkbox' },
   ...(editing ? [{ key: 'print_hours', label: 'Total print hours', type: 'number', hint: 'Drives maintenance schedules.' } as Field] : []),
   { key: 'enabled', label: 'Connect to this printer', type: 'checkbox' },
   { key: 'notes', label: 'Notes', type: 'textarea' },
@@ -215,7 +219,7 @@ export function PrinterDetail({ id }: { id: number }) {
         </section>
       </div>
       <section className="panel">
-        <h3>Filament slots</h3>
+        <div className="row"><h3>Filament slots</h3>{s?.ams.map((a) => a.humidity !== '' && a.humidity != null ? <span key={a.id} className="muted" title="Humidity level reported by the AMS, from 5 (dry) to 1 (humid)">AMS {String.fromCharCode(65 + a.id)} dryness {a.humidity}/5{Number(a.humidity) <= 2 ? <> <Badge kind="warn">Humid</Badge></> : null}</span> : null)}</div>
         {!trays.length && <p className="muted">{s?.online ? 'No AMS or spool information reported yet.' : 'Connect the printer to see its filament slots.'}</p>}
         <div className="grid slots">
           {trays.map((t) => {
@@ -235,7 +239,9 @@ export function PrinterDetail({ id }: { id: number }) {
       {editing && (
         <FormModal title="Edit printer" fields={printerFields(true)} initial={{ ...printer, access_code: '' }} onClose={() => setEditing(false)}
           onSave={(v) => put(`/printers/${id}`, v).then(reload)}
-          onDelete={() => del(`/printers/${id}`).then(() => { location.hash = '#/printers'; })} />
+          onDelete={() => del(`/printers/${id}`).then(() => { location.hash = '#/printers'; })}>
+          <p className="muted">Timelapse and the picture check keep the camera connected for the whole print, so the camera view in Bambu Studio or Handy will not work meanwhile. The picture check is a simple comparison of camera frames and can raise false alarms.{printer.plug_type && printer.plug_host ? <> <button type="button" className="small" onClick={() => attempt(() => api(`/printers/${id}/plug`).then((r) => notify(`The plug answers. Its meter shows ${r.kwh.toFixed(2)} kWh.`)))}>Test the plug</button></> : null}</p>
+        </FormModal>
       )}
     </>
   );

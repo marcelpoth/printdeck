@@ -122,6 +122,30 @@ addColumn('printers', 'plate_clear', 'INTEGER NOT NULL DEFAULT 1');
 addColumn('order_items', 'file_id', 'INTEGER REFERENCES files(id) ON DELETE SET NULL');
 addColumn('spools', 'buy_url', 'TEXT');
 addColumn('spools', 'no_reorder', 'INTEGER NOT NULL DEFAULT 0');
+// Photos, timelapses, failure watch and measured energy
+addColumn('jobs', 'snapshot', 'TEXT');
+addColumn('jobs', 'timelapse', 'TEXT');
+addColumn('jobs', 'watch_note', 'TEXT');
+addColumn('jobs', 'energy_kwh', 'REAL');
+addColumn('jobs', 'energy_start', 'REAL');
+addColumn('printers', 'timelapse', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('printers', 'watch', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('printers', 'plug_type', 'TEXT');
+addColumn('printers', 'plug_host', 'TEXT');
+// Drying and weighing
+addColumn('spools', 'dried_at', 'TEXT');
+addColumn('spools', 'empty_g', 'REAL');
+// File versions and project parts lists
+addColumn('files', 'version_of', 'INTEGER');
+addColumn('files', 'version', 'INTEGER NOT NULL DEFAULT 1');
+addColumn('files', 'project_qty', 'REAL NOT NULL DEFAULT 1');
+addColumn('orders', 'public_token', 'TEXT');
+// Several users. The first password set up is the owner's; others are added under Settings.
+db.exec(`CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, password TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'viewer', created_at TEXT NOT NULL DEFAULT (datetime('now'))
+)`);
+addColumn('sessions', 'user_id', 'INTEGER');
 
 const clean = (p: any[]) => p.map((v) => (v === undefined ? null : typeof v === 'boolean' ? (v ? 1 : 0) : v));
 export const all = (sql: string, ...p: any[]): any[] => db.prepare(sql).all(...clean(p)) as any[];
@@ -150,6 +174,12 @@ const DEFAULTS: Record<string, string> = {
   notify_low: '1',
   auto_spools: '1',
   inbox_queue: '1',
+  auto_dispatch: '0',
+  labour_rate: '0',
+  dry_limits: 'PLA:60, PETG:30, ABS:60, ASA:60, TPU:14, PA:7, PC:14, PVA:3',
+  backup_auto: '1',
+  backup_keep: '7',
+  backup_files: '0',
 };
 export function getSettings(): Record<string, string> {
   const out = { ...DEFAULTS };

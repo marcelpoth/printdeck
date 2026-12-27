@@ -17,7 +17,7 @@ export async function plateCleared(printer: any, startNext: boolean): Promise<{ 
   if (!startNext) return { started: null };
   const next = nextJobFor(printer);
   if (!next) return { started: null };
-  await startJob(next.job, printer.id, next.mapping, { bed_levelling: 1 });
+  await startJob(next.job, printer.id, next.mapping, JSON.parse(next.job.options || 'null') ?? { bed_levelling: 1 });
   return { started: next.job.name };
 }
 

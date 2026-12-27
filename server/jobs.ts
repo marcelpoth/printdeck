@@ -14,6 +14,9 @@ const cancelRequested = new Set<number>();
 export const requestCancel = (printerId: number) => cancelRequested.add(printerId);
 
 const now = () => new Date().toISOString();
+/** Extra work when a print starts or ends (photos, energy readings), registered by other modules. */
+export const jobHooks = { start: [] as ((job: any) => void)[], end: [] as ((job: any, status: string) => void)[] };
+const fire = (list: ((...a: any[]) => void)[], ...a: any[]) => list.forEach((f) => { try { f(...a); } catch (e) { console.warn(e); } });
 const START_TIMEOUT_MS = 5 * 60_000;
 
 function snapshot(s: PrinterState) {
@@ -51,7 +54,9 @@ export function recalcCosts(jobId: number) {
   const printer = job.printer_id ? get('SELECT * FROM printers WHERE id = ?', job.printer_id) : null;
   const f = get('SELECT COALESCE(SUM(grams), 0) g, COALESCE(SUM(cost), 0) c FROM job_filaments WHERE job_id = ?', jobId);
   const hours = job.duration_s / 3600;
-  const energy = printer ? (printer.power_watts / 1000) * hours * Number(getSetting('kwh_price') || 0) : 0;
+  // Measured by a smart plug when there is one, otherwise estimated from the printer's average power.
+  const kwh = job.energy_kwh ?? (printer ? (printer.power_watts / 1000) * hours : 0);
+  const energy = kwh * Number(getSetting('kwh_price') || 0);
   const machine = printer ? printer.hourly_rate * hours : 0;
   run('UPDATE jobs SET filament_g = ?, filament_cost = ?, energy_cost = ?, machine_cost = ?, total_cost = ? WHERE id = ?', f.g, f.c, energy, machine, f.c + energy + machine, jobId);
 }
@@ -187,6 +192,7 @@ export function finalizeJob(job: any, status: string, s: PrinterState | null, no
       notify('low', `Filament running low: ${label}`, `${label} has ${Math.round(sp.remaining_g)} g left.`);
     }
   }
+  fire(jobHooks.end, job, status);
 }
 
 /** Called on every printer status update: opens and closes history records as prints start and end. */
@@ -204,10 +210,12 @@ export function trackState(conn: PrinterConn) {
         s.job_name || 'Untitled print', id, now(), snapshot(s), s.percent,
       );
       attachPrintInfo(Number(r.lastInsertRowid), conn);
+      fire(jobHooks.start, { id: Number(r.lastInsertRowid), printer_id: id });
     } else if (job.status === 'starting') {
       cancelRequested.delete(id);
       run("UPDATE jobs SET status = 'printing', started_at = ?, ams_snapshot = ?, progress = 0 WHERE id = ?", now(), snapshot(s), job.id);
       syncOrder(job.order_id);
+      fire(jobHooks.start, job);
     } else {
       if (Math.round(job.progress) !== Math.round(s.percent)) run('UPDATE jobs SET progress = ? WHERE id = ?', s.percent, job.id);
       // After a restart of the app mid-print, try again to read the print's data.

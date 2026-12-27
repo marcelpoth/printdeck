@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useData, put, post, attempt, notify, setCurrency } from '../api';
 import { Fields, PageHead } from '../ui';
+import { BackupPanel, MoreSettings, UsersPanel } from './More';
 
 export function Settings() {
   const { data, loaded } = useData<any>('/settings', {});
@@ -25,6 +26,7 @@ export function Settings() {
             { key: 'currency', label: 'Currency code', required: true, hint: 'For example SEK, EUR or USD.' },
             { key: 'kwh_price', label: 'Electricity price per kWh', type: 'number' },
             { key: 'vat_rate', label: 'VAT on new orders (%)', type: 'number' },
+            { key: 'labour_rate', label: 'Your hourly rate', type: 'number', hint: 'Charged for your own time in the price calculator.' },
             { key: 'markup_pct', label: 'Markup for suggested prices (%)', type: 'number', hint: 'Added on top of print cost when suggesting an order price.' },
           ]} />
           <footer><span className="spacer" /><button className="primary">Save</button></footer>
@@ -44,6 +46,7 @@ export function Settings() {
           onChange={(e) => { const inbox_queue = e.target.checked ? '1' : '0'; setV({ ...v, inbox_queue }); attempt(() => put('/settings', { inbox_queue }), 'Saved.'); }} />
           {' '}Also add sliced files from the inbox to the print queue</label>
       </section>
+      <MoreSettings v={v} setV={setV} />
       <section className="panel narrow">
         <h3>Filament</h3>
         <label className="confirm"><input type="checkbox" checked={v.auto_spools !== '0' && v.auto_spools !== 0}
@@ -93,11 +96,8 @@ export function Settings() {
           <footer><span className="spacer" /><button className="primary">Change password</button></footer>
         </form>
       </section>
-      <section className="panel narrow">
-        <h3>Backup</h3>
-        <p className="muted">Downloads the database: printers, filament, history, orders and maintenance. Model files are stored separately in the <code>files</code> folder of the data volume, so include that dataset in your TrueNAS snapshots.</p>
-        <a className="button" href="/api/backup">Download database backup</a>
-      </section>
+      <UsersPanel />
+      <BackupPanel v={v} setV={setV} />
     </>
   );
 }

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useData, api, post, put, del, attempt, notify, money, day, dur } from '../api';
 import { Empty, Fields, FormModal, Modal, PageHead, Status, STATUS_LABEL, Tabs } from '../ui';
 import type { Field } from '../ui';
+import { OrderExtras, QuoteTab } from './More';
 
 const STATUSES = ['quote', 'accepted', 'in_progress', 'done', 'delivered', 'cancelled'];
 const CUSTOMER_FIELDS: Field[] = [
@@ -68,6 +69,7 @@ function OrderModal({ id, customers, onClose, reload }: { id: number | null; cus
             <ul className="list">{jobs.map((j) => <li key={j.id}><span className="grow">{j.name} <small className="muted">· {j.printer_name ?? 'no printer'} · {dur(j.duration_s)}</small></span><span>{money(j.total_cost)}</span><Status value={j.status} /></li>)}</ul>
           </>
         )}
+        {id ? <OrderExtras order={v} onChange={(p) => setV({ ...v, ...p })} /> : null}
         {id ? <p className="muted">Choose a file on an item and use “Queue the prints” to add everything the order still needs to the queue. The order is marked in progress when a print starts and done when all have succeeded.</p> : null}
         <footer>
           {id && <button type="button" className="danger ghost" onClick={() => confirm('Delete this order?') && attempt(() => del(`/orders/${id}`).then(reload)).then((ok) => ok && onClose())}>Delete</button>}
@@ -99,10 +101,11 @@ export function Orders({ id }: { id?: number }) {
   return (
     <>
       <PageHead title="Orders">
-        {tab === 'orders' ? <button className="primary" onClick={() => setOpen(null)}>New order</button> : <button className="primary" onClick={() => setCustomer({})}>Add customer</button>}
+        {tab === 'customers' ? null : <button className="primary" onClick={() => setOpen(null)}>New order</button>}
+        {tab !== 'customers' ? null : <button className="primary" onClick={() => setCustomer({})}>Add customer</button>}
       </PageHead>
-      <Tabs value={tab} onChange={setTab} tabs={[['orders', 'Orders and quotes'], ['customers', 'Customers']]} />
-      {tab === 'orders' ? (
+      <Tabs value={tab} onChange={setTab} tabs={[['orders', 'Orders and quotes'], ['quote', 'Price calculator'], ['customers', 'Customers']]} />
+      {tab === 'quote' ? <QuoteTab onCreated={(id) => { reload(); setTab('orders'); setOpen(id); }} /> : tab === 'orders' ? (
         <>
           {loaded && !orders.length && <Empty>No orders yet. Create a quote or order, then link prints to it to see what it really cost you.</Empty>}
           {orders.length > 0 && (

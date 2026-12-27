@@ -161,6 +161,8 @@ function UsageRows({ rows, setRows, spools }: { rows: any[]; setRows: (r: any[])
   );
 }
 
+import { JobMedia } from './More';
+
 export function JobModal({ job, onClose, reload }: { job: any; onClose: () => void; reload: () => void }) {
   const { data: spools } = useData<any[]>('/spools', []);
   const { data: orders } = useData<any[]>('/orders', []);
@@ -175,6 +177,7 @@ export function JobModal({ job, onClose, reload }: { job: any; onClose: () => vo
   return (
     <Modal title={manual ? 'Log a print' : job.name} onClose={onClose}>
       {!manual && finished && !job.reviewed && <div className="notice info">Check that the result and the filament used are right, link an order if it belongs to one, then save.</div>}
+      {!manual && finished && <JobMedia job={job} />}
       {!manual && finished && (
         <dl className="facts">
           <dt>Printer</dt><dd>{job.printer_name ?? '–'}</dd>
