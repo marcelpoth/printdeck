@@ -287,7 +287,44 @@ app.get('/api/events', (req, reply) => {
 
 // ---------- Filament ----------
 const SPOOL_FIELDS = ['dried_at', 'empty_g', 'buy_url', 'no_reorder', 'brand', 'material', 'name', 'color_name', 'color_hex', 'initial_g', 'remaining_g', 'price', 'low_g', 'location', 'purchased_at', 'notes', 'archived'];
-crud('spools', 'spools', SPOOL_FIELDS, 'SELECT s.*, p.name printer_name FROM spools s LEFT JOIN printers p ON p.id = s.printer_id ORDER BY s.archived, s.material, s.brand, s.color_name, s.id', (body) => {
+const SPOOL_LIST = `SELECT s.*, p.name printer_name,
+  (SELECT MAX(COALESCE(j.finished_at, j.started_at)) FROM job_filaments jf JOIN jobs j ON j.id = jf.job_id WHERE jf.spool_id = s.id AND j.status IN ('done', 'failed', 'cancelled', 'printing')) last_used,
+  (SELECT COALESCE(SUM(jf.grams), 0) FROM job_filaments jf JOIN jobs j ON j.id = jf.job_id WHERE jf.spool_id = s.id AND j.status IN ('done', 'failed', 'cancelled') AND datetime(j.finished_at) >= datetime('now', '-30 days')) used_30d
+  FROM spools s LEFT JOIN printers p ON p.id = s.printer_id ORDER BY s.archived, s.material, s.brand, s.color_name, s.id`;
+
+// One action on several spools at once.
+app.post('/api/spools/bulk', async (req: any) => {
+  const ids = [...new Set((Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number))].filter((n: any) => Number.isInteger(n) && n > 0) as number[];
+  if (!ids.length) throw fail(400, 'Choose at least one spool');
+  if (ids.length > 500) throw fail(400, 'Choose at most 500 spools at a time');
+  const marks = ids.map(() => '?').join(',');
+  const action = String(req.body?.action ?? '');
+  const sql: Record<string, [string, ...any[]]> = {
+    archive: [`UPDATE spools SET archived = 1, printer_id = NULL, ams_id = NULL, tray_id = NULL WHERE id IN (${marks})`],
+    unarchive: [`UPDATE spools SET archived = 0 WHERE id IN (${marks})`],
+    dried: [`UPDATE spools SET dried_at = ? WHERE id IN (${marks})`, new Date().toISOString()],
+    location: [`UPDATE spools SET location = ? WHERE id IN (${marks})`, String(req.body?.location ?? '').trim().slice(0, 100) || null],
+    delete: [`DELETE FROM spools WHERE id IN (${marks})`],
+  };
+  if (!Object.hasOwn(sql, action)) throw fail(400, 'Unknown action');
+  const [text, ...args] = sql[action];
+  tx(() => run(text, ...args, ...ids));
+  return { ok: true, count: ids.length };
+});
+
+// What a spool has been used for.
+app.get('/api/spools/:id/history', async (req: any) => {
+  const spool = get('SELECT initial_g, remaining_g FROM spools WHERE id = ?', req.params.id);
+  if (!spool) throw fail(404, 'Spool not found');
+  const used = `FROM job_filaments jf JOIN jobs j ON j.id = jf.job_id WHERE jf.spool_id = ? AND j.status IN ('done', 'failed', 'cancelled', 'printing')`;
+  const sum = get(`SELECT COUNT(DISTINCT j.id) prints, COUNT(DISTINCT CASE WHEN j.status = 'failed' THEN j.id END) failed, COALESCE(SUM(jf.grams), 0) grams, COALESCE(SUM(jf.cost), 0) cost ${used}`, req.params.id);
+  const jobs = all(`SELECT j.id, j.name, j.status, j.started_at, j.finished_at, pr.name printer_name, SUM(jf.grams) grams FROM job_filaments jf JOIN jobs j ON j.id = jf.job_id LEFT JOIN printers pr ON pr.id = j.printer_id
+    WHERE jf.spool_id = ? AND j.status IN ('done', 'failed', 'cancelled', 'printing') GROUP BY j.id ORDER BY COALESCE(j.finished_at, j.started_at) DESC, j.id DESC LIMIT 15`, req.params.id);
+  // Weight that left the spool without a print to explain it (positive), or came back (negative).
+  return { ...sum, jobs, unaccounted: spool.initial_g - spool.remaining_g - sum.grams };
+});
+
+crud('spools', 'spools', SPOOL_FIELDS, SPOOL_LIST, (body) => {
   // "quantity" adds several identical spools in one go, e.g. a multi-spool order.
   const quantity = Math.round(Number(body?.quantity ?? 1));
   if (!(quantity >= 1 && quantity <= 100)) throw fail(400, 'Enter a number of spools between 1 and 100');

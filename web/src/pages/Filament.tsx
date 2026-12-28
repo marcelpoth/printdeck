@@ -4,6 +4,7 @@ import { Badge, Bar, Empty, FormModal, PageHead, Ring, Swatch, Tabs } from '../u
 import type { Field } from '../ui';
 import { Labels, Prices, SpoolSheet } from './FilamentExtras';
 import { SpoolCare, SwatchWall } from './More';
+import { SpoolHistory, SpoolList, labelPick } from './Spools';
 
 const MATERIALS = ['PLA', 'PLA-CF', 'PETG', 'PETG-CF', 'ABS', 'ASA', 'TPU', 'PA', 'PA-CF', 'PC', 'PVA', 'Support', 'Other'];
 const FIELDS: Field[] = [
@@ -91,6 +92,7 @@ export function Filament({ view, id }: { view?: string; id?: number }) {
   const [showArchived, setShowArchived] = useState(false);
   const [q, setQ] = useState('');
   const [tab, setTab] = useState('spools');
+  const [, bump] = useState(0);
   const { data: drying, reload: reloadDrying } = useData<any>('/drying', { spools: [] });
   const dryOf = (id: number) => drying.spools.find((x: any) => x.id === id);
   const both = () => { reload(); reloadDrying(); };
@@ -102,12 +104,16 @@ export function Filament({ view, id }: { view?: string; id?: number }) {
   const totalG = active.reduce((a, s) => a + s.remaining_g, 0);
   const scanned = view === 'spool' ? spools.find((s) => s.id === id) : undefined;
   const totalValue = active.reduce((a, s) => a + (s.initial_g ? (s.price * s.remaining_g) / s.initial_g : 0), 0);
-  if (view === 'labels') return <><PageHead title="Spool labels" /><Labels spools={shown.filter((s) => !s.archived)} /></>;
+  if (view === 'labels') {
+    // Labels for the spools chosen in the list, or for everything that is not archived.
+    const pick = labelPick.ids;
+    return <><PageHead title="Spool labels">{pick && <button onClick={() => { labelPick.ids = null; bump((x) => x + 1); }}>Show all spools</button>}</PageHead><Labels spools={pick ? spools.filter((s) => pick.includes(s.id)) : shown.filter((s) => !s.archived)} /></>;
+  }
   return (
     <>
       <PageHead title="Filament">
         <input type="search" placeholder="Search" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search spools" />
-        <a className="button" href="#/filament/labels">Print labels</a>
+        <a className="button" href="#/filament/labels" onClick={() => { labelPick.ids = null; }}>Print labels</a>
         <button className="primary" onClick={() => setEdit(NEW)}>Add spools</button>
       </PageHead>
       <p className="muted">{active.length} spools · {grams(totalG)} in stock · worth {money(totalValue)}
@@ -118,39 +124,17 @@ export function Filament({ view, id }: { view?: string; id?: number }) {
       {tab === 'reorder' && <Reorder spools={spools} onRestock={restock} />}
       {tab === 'prices' && <Prices spools={spools} />}
       {tab === 'spools' && loaded && !spools.length && <Empty>No spools yet. Add your filament here, then link spools to AMS slots on a printer's page so usage is tracked automatically.</Empty>}
-      {tab === 'spools' && shown.length > 0 && (
-        <div className="table-wrap">
-          <table>
-            <thead><tr><th>Spool</th><th>Material</th><th>Remaining</th><th className="num">Price</th><th className="num">Per kg</th><th>Loaded in</th><th>Location</th></tr></thead>
-            <tbody>
-              {shown.map((s) => {
-                const pct = s.initial_g ? (s.remaining_g / s.initial_g) * 100 : 0;
-                const low = s.remaining_g <= s.low_g;
-                return (
-                  <tr key={s.id} className={'click' + (s.archived ? ' faded' : '')} onClick={() => setEdit(s)}>
-                    <td><div className="spool-cell"><Ring value={pct} size={32} stroke={6} color={s.color_hex || '#888888'} /><div><b>{[s.brand, s.name].filter(Boolean).join(' ') || s.material}</b>{s.rfid_uuid && <> <Badge kind="info">RFID</Badge></>}<br /><small className="muted">{s.color_name || s.color_hex}</small></div></div></td>
-                    <td>{s.material}</td>
-                    <td style={{ minWidth: 152 }}><Bar value={pct} kind={low ? 'bad' : ''} /><small>{grams(s.remaining_g)} of {grams(s.initial_g)} {low && !s.archived && <Badge kind="bad">Low</Badge>}{dryOf(s.id)?.dry_due && <Badge kind="warn">Dry before use</Badge>}</small></td>
-                    <td className="num">{money(s.price)}</td>
-                    <td className="num">{s.initial_g ? money((s.price / s.initial_g) * 1000) : ''}</td>
-                    <td>{s.printer_id ? `${s.printer_name} · ${slotName(s.ams_id, s.tray_id)}` : <span className="muted">–</span>}</td>
-                    <td>{s.location}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
+      {tab === 'spools' && spools.length > 0 && <SpoolList spools={spools} drying={drying.spools} showArchived={showArchived} q={q} onOpen={setEdit} reload={both} />}
       {scanned && !edit && <SpoolSheet spool={scanned} reload={reload} onClose={() => { location.hash = '#/filament'; }} onEdit={() => setEdit(scanned)} />}
       {view === 'spool' && loaded && !scanned && <div className="notice warn">This label belongs to a spool that no longer exists.</div>}
       {edit && (
-        <FormModal title={edit.id ? 'Edit spool' : 'Add spools'} initial={edit} onClose={() => setEdit(null)}
+        <FormModal key={edit.id ?? 'new'} title={edit.id ? 'Edit spool' : 'Add spools'} initial={edit} onClose={() => setEdit(null)}
           fields={edit.id ? FIELDS : [...FIELDS.slice(0, 6), QUANTITY, ...FIELDS.slice(6).filter((f) => f.key !== 'archived')]}
           saveLabel={edit.id ? undefined : 'Add'}
           onSave={(v) => (edit.id ? put(`/spools/${edit.id}`, v) : addSpools(v)).then(reload)}
           onDelete={edit.id ? () => del(`/spools/${edit.id}`).then(reload) : undefined}>
           {edit.id ? <SpoolCare spool={edit} drying={dryOf(edit.id)} reload={both} onClose={() => setEdit(null)} /> : null}
+          {edit.id ? <SpoolHistory spool={edit} onDuplicate={() => restock(edit)} /> : null}
         </FormModal>
       )}
     </>

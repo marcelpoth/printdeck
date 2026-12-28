@@ -35,6 +35,7 @@ It talks to the printers directly (MQTT, FTPS and the camera stream). It does no
 - **Picture check**: an optional, simple comparison of camera frames that warns when the picture changes sharply or freezes during a print. It is not a trained failure detector and can raise false alarms.
 - **Start by itself**: optionally start the next job when a printer is free, its plate is marked clear and the right filament is loaded. With several printers, a job without a chosen printer goes to the first suitable one. Plate and start options from the last successful print of a file are reused.
 - **Drying and weighing**: per-material limits for how long a spool may sit out before drying, a "Dried today" button, AMS dryness on the printer page, and setting what is left from a scale reading.
+- **Spool list**: quick filters (low, in a printer, on the shelf, to dry, never used), grouping by material, brand or location, sorting, and actions on several spools at once: move, mark as dried, print labels, archive or delete. Opening a spool shows the prints it was used for and how long it lasts at the current pace.
 - **Colour overview**: every spool as a ring in its colour, grouped by material.
 - **Price calculator**: price a sliced file from filament, electricity, machine time, your time and markup, and turn it into a quote.
 - **Quotes and invoices**: a printable page with your name, logo and payment details; use the browser's "Save as PDF".
