@@ -304,18 +304,18 @@ function History({ onlyReview }: { onlyReview?: boolean }) {
       {loaded && !all.length && <Empty>No finished prints yet. Prints are recorded automatically while PrintDeck is connected to a printer, however they were started.</Empty>}
       {jobs.length > 0 && (
         <div className="table-wrap">
-          <table>
+          <table className="cards">
             <thead><tr><th>Print</th><th>Printer</th><th>Finished</th><th className="num">Duration</th><th className="num">Filament</th><th className="num">Cost</th><th>Result</th></tr></thead>
             <tbody>
               {jobs.map((j) => (
                 <tr key={j.id} className="click" onClick={() => setEdit(j)}>
-                  <td><b>{j.name}</b>{j.order_number && <small className="muted"> · {j.order_number}</small>}{j.fail_reason && <><br /><small className="bad-text reason">{j.fail_reason}</small></>}</td>
-                  <td>{j.printer_name}</td>
-                  <td>{dayTime(j.finished_at)}</td>
-                  <td className="num">{dur(j.duration_s)}</td>
-                  <td className="num">{j.usage_source ? grams(j.filament_g) : <span className="muted">add</span>}</td>
-                  <td className="num">{money(j.total_cost)}</td>
-                  <td><Status value={j.status} />{!j.reviewed && <Badge kind="info">Check</Badge>}</td>
+                  <td className="wide"><b>{j.name}</b>{j.order_number && <small className="muted"> · {j.order_number}</small>}{j.fail_reason && <><br /><small className="bad-text reason">{j.fail_reason}</small></>}</td>
+                  <td data-label="Printer">{j.printer_name}</td>
+                  <td data-label="Finished">{dayTime(j.finished_at)}</td>
+                  <td className="num" data-label="Duration">{dur(j.duration_s)}</td>
+                  <td className="num" data-label="Filament">{j.usage_source ? grams(j.filament_g) : <span className="muted">add</span>}</td>
+                  <td className="num" data-label="Cost">{money(j.total_cost)}</td>
+                  <td data-label="Result"><Status value={j.status} />{!j.reviewed && <Badge kind="info">Check</Badge>}</td>
                 </tr>
               ))}
             </tbody>

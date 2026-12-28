@@ -15,6 +15,7 @@ import { loadErrorTexts } from './errors.ts';
 import { readiness, startJob, runSchedule, syncSpools } from './queue.ts';
 import { addFile, cleanName, storagePath, queueFile, scanInbox, INBOX_DIR } from './library.ts';
 import { nextJobFor, plateCleared, syncOrder, queueOrder, search } from './flow.ts';
+import { orderPdf } from './pdf.ts';
 import { startExtras, haSync, haStatus, plugEnergy, validPlugHost, PLUG_TYPES, spoolsToDry, dryLimits, quote, listBackups, runBackup, BACKUP_DIR } from './extras.ts';
 import { importTodos, isTodoBundle, listTodos, saveTodo, todosDue } from './todos.ts';
 import { trackState, expireStarting, finalizeJob, setJobFilaments, recalcCosts, requestCancel } from './jobs.ts';
@@ -593,6 +594,12 @@ app.post('/api/orders/:id/queue', async (req: any) => {
   const added = tx(() => queueOrder(id, queueFile));
   run("UPDATE orders SET status = 'accepted' WHERE id = ? AND status = 'quote' AND ? > 0", id, added);
   return { added };
+});
+// The quote or invoice as a PDF file.
+app.get('/api/orders/:id/pdf', async (req: any, reply) => {
+  const pdf = await orderPdf(req.params.id);
+  if (!pdf) throw fail(404, 'Order not found');
+  return reply.header('content-type', 'application/pdf').header('content-disposition', `attachment; filename="${pdf.name}"`).send(pdf.data);
 });
 app.delete('/api/orders/:id', async (req: any) => (run('DELETE FROM orders WHERE id = ?', req.params.id), { ok: true }));
 app.post('/api/quote', async (req: any) => quote(req.body ?? {}));

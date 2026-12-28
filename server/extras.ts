@@ -8,7 +8,7 @@ import { printers, ACTIVE_STATES } from './bambu.ts';
 import { cameraFrame } from './camera.ts';
 import { notify } from './notify.ts';
 import { jobHooks, recalcCosts } from './jobs.ts';
-import { nextJobFor } from './flow.ts';
+import { planStarts } from './flow.ts';
 import { startJob } from './queue.ts';
 
 export const SNAP_DIR = path.join(DATA_DIR, 'snapshots');
@@ -192,19 +192,17 @@ jobHooks.end.push((job, status) => {
 
 // ---------- Start the next job by itself ----------
 const dispatching = new Set<number>();
-/** With "start by itself" on: a free printer whose plate was marked clear takes the first job it can print. */
+/** With "start by itself" on: free printers whose plate was marked clear take the jobs they can print, best filament match first. */
 async function dispatch() {
   if (getSetting('auto_dispatch') !== '1') return;
-  for (const p of all('SELECT * FROM printers WHERE enabled = 1 AND plate_clear = 1')) {
-    if (dispatching.has(p.id)) continue;
-    const next = nextJobFor(p);
-    if (!next) continue;
+  const free = all('SELECT * FROM printers WHERE enabled = 1 AND plate_clear = 1').filter((p) => !dispatching.has(p.id));
+  for (const { job, printer: p, mapping } of planStarts(free)) {
     dispatching.add(p.id);
     try {
-      await startJob(next.job, p.id, next.mapping, JSON.parse(next.job.options || 'null') ?? { bed_levelling: 1 });
-      console.log(`Started "${next.job.name}" on ${p.name} by itself`);
+      await startJob(job, p.id, mapping, JSON.parse(job.options || 'null') ?? { bed_levelling: 1 });
+      console.log(`Started "${job.name}" on ${p.name} by itself`);
     } catch (e: any) {
-      console.warn(`Could not start "${next.job.name}" on ${p.name}: ${e.message}`);
+      console.warn(`Could not start "${job.name}" on ${p.name}: ${e.message}`);
     } finally {
       setTimeout(() => dispatching.delete(p.id), 60_000);
     }

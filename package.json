@@ -11,8 +11,9 @@
     "start": "node --disable-warning=ExperimentalWarning server/index.ts",
     "dev": "node --disable-warning=ExperimentalWarning --watch server/index.ts",
     "mock": "node --disable-warning=ExperimentalWarning mock/mock-printer.ts",
-    "typecheck": "tsc -p server",
-    "build:web": "npm --prefix web run build"
+    "typecheck": "tsc -p server && tsc -p test",
+    "build:web": "npm --prefix web run build",
+    "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.ts\""
   },
   "dependencies": {
     "@fastify/cookie": "^11.1.6",
@@ -22,11 +23,13 @@
     "fastify": "^5.12.10",
     "mqtt": "^5.18.1",
     "nodemailer": "^11.4.0",
+    "pdfkit": "^0.17.2",
     "yauzl": "^3.2.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/nodemailer": "^8.0.2",
+    "@types/pdfkit": "^0.17.7",
     "@types/yauzl": "^2.10.3",
     "aedes": "^2.2.1",
     "typescript": "^5.6.0"

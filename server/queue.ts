@@ -28,6 +28,8 @@ export interface Readiness {
   printer_id: number; printer_name: string;
   status: 'ready' | 'busy' | 'offline' | 'filament';
   issues: string[]; mapping: number[];
+  /** How far the loaded colours are from the sliced ones, added up; lower is a closer match. */
+  score: number;
   /** Which spool to fetch to fix a filament issue. */
   fetch: string[];
 }
@@ -43,6 +45,7 @@ export function readinessOn(job: any, printer: any): Readiness {
   const issues: string[] = [];
   const fetch: string[] = [];
   const mapping: number[] = [];
+  let score = 0;
   if (s?.online) {
     const loaded = traysOf(s).filter((t) => t.type);
     for (const f of (jobPlate(job)?.filaments ?? []) as any[]) {
@@ -50,6 +53,7 @@ export function readinessOn(job: any, printer: any): Readiness {
         .filter((t) => t.type.toUpperCase() === String(f.type).toUpperCase())
         .sort((a, b) => colorDistance(a.color, f.color) - colorDistance(b.color, f.color))[0];
       mapping[f.id - 1] = best ? slotIndex(best) : -1;
+      if (best) score += colorDistance(best.color, f.color);
       const before = issues.length;
       if (!best) issues.push(`No ${f.type} is loaded`);
       else if (colorDistance(best.color, f.color) > COLOUR_TOLERANCE) issues.push(`${f.type} is loaded, but not in the colour the file was sliced for`);
@@ -64,7 +68,7 @@ export function readinessOn(job: any, printer: any): Readiness {
   return {
     printer_id: printer.id, printer_name: printer.name,
     status: !s?.online ? 'offline' : busy ? 'busy' : issues.length ? 'filament' : 'ready',
-    issues, fetch, mapping: Array.from(mapping, (m) => m ?? -1),
+    issues, fetch, score, mapping: Array.from(mapping, (m) => m ?? -1),
   };
 }
 

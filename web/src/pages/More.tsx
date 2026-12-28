@@ -76,7 +76,8 @@ export function OrderPrint({ id }: { id: number }) {
     <>
       <PageHead title={`${kind} ${o.number}`}>
         <a className="button ghost" href={`#/orders/${id}`}>Back to the order</a>
-        <button className="primary" onClick={() => window.print()}>Print or save as PDF</button>
+        <button onClick={() => window.print()}>Print</button>
+        <a className="button primary" href={`/api/orders/${id}/pdf`} download>Download PDF</a>
       </PageHead>
       <article className="paper">
         <header>
@@ -277,7 +278,7 @@ export function MoreSettings({ v, setV }: { v: any; setV: (v: any) => void }) {
       <section className="panel narrow">
         <h3>Queue</h3>
         {toggle('auto_dispatch', 'Start the next print by itself when a printer is free')}
-        <p className="muted">A print is only started on a printer whose build plate you have marked clear, with the right filament loaded. With several printers, a job without a chosen printer goes to whichever suitable printer is free first.</p>
+        <p className="muted">A print is only started on a printer whose build plate you have marked clear, with the right filament loaded. With several printers, a job without a chosen printer goes to the free printer whose loaded filament matches best.</p>
       </section>
       <section className="panel narrow">
         <h3>Drying</h3>
