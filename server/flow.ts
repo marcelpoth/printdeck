@@ -11,6 +11,33 @@ export function nextJobFor(printer: any): { job: any; mapping: number[] } | null
   return null;
 }
 
+/** Of several printers that could start a job now: the closest colour match, then the least used printer. */
+export function bestPrinter<T extends { score: number; hours: number; id: number }>(candidates: T[]): T | null {
+  return [...candidates].sort((a, b) => a.score - b.score || a.hours - b.hours || a.id - b.id)[0] ?? null;
+}
+
+/**
+ * Which queued jobs to start on which of the given free printers, in queue order.
+ * A job without a chosen printer goes to the printer whose loaded filament matches best.
+ */
+export function planStarts(free: any[]): { job: any; printer: any; mapping: number[] }[] {
+  const left = new Map<number, any>(free.map((p) => [p.id, p]));
+  const out: { job: any; printer: any; mapping: number[] }[] = [];
+  for (const job of all("SELECT * FROM jobs WHERE status = 'queued' AND start_at IS NULL ORDER BY position, id")) {
+    if (!left.size) break;
+    const candidates = [...left.values()]
+      .filter((p) => job.printer_id == null || job.printer_id === p.id)
+      .map((p) => ({ id: p.id, hours: Number(p.print_hours) || 0, r: readinessOn(job, p) }))
+      .filter((c) => c.r.status === 'ready')
+      .map((c) => ({ ...c, score: c.r.score }));
+    const pick = bestPrinter(candidates);
+    if (!pick) continue;
+    out.push({ job, printer: left.get(pick.id), mapping: pick.r.mapping });
+    left.delete(pick.id);
+  }
+  return out;
+}
+
 /** Records that the build plate was emptied, and optionally starts the next job that is ready. */
 export async function plateCleared(printer: any, startNext: boolean): Promise<{ started: string | null }> {
   run('UPDATE printers SET plate_clear = 1 WHERE id = ?', printer.id);

@@ -114,7 +114,7 @@ export function SpoolList({ spools, drying, showArchived, q, onOpen, reload }: {
       )}
       {!shown.length ? <Empty>No spools match. <button className="small" onClick={() => { setOnly(''); setMaterial(''); }}>Show all</button></Empty> : (
         <div className="table-wrap">
-          <table className="spools">
+          <table className="spools cards">
             <thead><tr>
               <th className="check"><input type="checkbox" aria-label="Choose all shown spools" checked={n === shown.length} ref={(el) => { if (el) el.indeterminate = n > 0 && n < shown.length; }} onChange={(e) => toggle(shown.map((s) => s.id), e.target.checked)} /></th>
               <th>Spool</th>{prefs.group !== 'material' && <th>Material</th>}<th>Remaining</th><th className="num">Price</th><th className="num">Per kg</th><th>Last used</th><th>Loaded in</th>{prefs.group !== 'location' && <th>Location</th>}
@@ -137,14 +137,14 @@ export function SpoolList({ spools, drying, showArchived, q, onOpen, reload }: {
                     return (
                       <tr key={s.id} className={'click' + (s.archived ? ' faded' : '') + (picked.has(s.id) ? ' picked' : '')} onClick={() => onOpen(s)}>
                         <td className="check" onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label={`Choose ${title(s)} ${s.color_name ?? ''}`} checked={picked.has(s.id)} onChange={(e) => toggle([s.id], e.target.checked)} /></td>
-                        <td><div className="spool-cell"><Ring value={pct} size={32} stroke={6} color={s.color_hex || '#888888'} /><div><b>{title(s)}</b>{s.rfid_uuid && <> <Badge kind="info">RFID</Badge></>}{s.archived ? <> <Badge>Archived</Badge></> : null}<br /><small className="muted">{s.color_name || s.color_hex} · #{s.id}</small></div></div></td>
-                        {prefs.group !== 'material' && <td>{s.material}</td>}
-                        <td style={{ minWidth: 152 }}><Bar value={pct} kind={low ? 'bad' : ''} /><small>{grams(s.remaining_g)} of {grams(s.initial_g)} {low && !s.archived && <Badge kind="bad">Low</Badge>}{dryDue.has(s.id) && <Badge kind="warn">Dry before use</Badge>}</small></td>
-                        <td className="num">{money(s.price)}</td>
-                        <td className="num">{s.initial_g ? money(perKg(s)) : ''}</td>
-                        <td>{s.last_used ? <>{dayTime(s.last_used).split(',').slice(0, 1).join('')}{left != null && left <= 60 && !s.archived && <><br /><small className="muted">about {left} {left === 1 ? 'day' : 'days'} left</small></>}</> : <span className="muted">Never</span>}</td>
-                        <td>{s.printer_id ? `${s.printer_name} · ${slotName(s.ams_id, s.tray_id)}` : <span className="muted">–</span>}</td>
-                        {prefs.group !== 'location' && <td>{s.location}</td>}
+                        <td className="wide"><div className="spool-cell"><Ring value={pct} size={32} stroke={6} color={s.color_hex || '#888888'} /><div><b>{title(s)}</b>{s.rfid_uuid && <> <Badge kind="info">RFID</Badge></>}{s.archived ? <> <Badge>Archived</Badge></> : null}<br /><small className="muted">{s.color_name || s.color_hex} · #{s.id}</small></div></div></td>
+                        {prefs.group !== 'material' && <td data-label="Material">{s.material}</td>}
+                        <td className="wide" style={{ minWidth: 152 }}><Bar value={pct} kind={low ? 'bad' : ''} /><small>{grams(s.remaining_g)} of {grams(s.initial_g)} {low && !s.archived && <Badge kind="bad">Low</Badge>}{dryDue.has(s.id) && <Badge kind="warn">Dry before use</Badge>}</small></td>
+                        <td className="num" data-label="Price">{money(s.price)}</td>
+                        <td className="num" data-label="Per kg">{s.initial_g ? money(perKg(s)) : ''}</td>
+                        <td data-label="Last used">{s.last_used ? <>{dayTime(s.last_used).split(',').slice(0, 1).join('')}{left != null && left <= 60 && !s.archived && <><br /><small className="muted">about {left} {left === 1 ? 'day' : 'days'} left</small></>}</> : <span className="muted">Never</span>}</td>
+                        <td data-label="Loaded in">{s.printer_id ? `${s.printer_name} · ${slotName(s.ams_id, s.tray_id)}` : <span className="muted">–</span>}</td>
+                        {prefs.group !== 'location' && <td data-label="Location">{s.location}</td>}
                       </tr>
                     );
                   })}

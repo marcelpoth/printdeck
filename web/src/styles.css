@@ -404,3 +404,27 @@ table.spools tr.picked td { background: var(--accent-soft); }
   .paper { border: 0; box-shadow: none; padding: 0; max-width: none; }
   .notice { display: none !important; }
 }
+
+/* Tables that turn into a list of cards on a phone */
+@media (max-width: 760px) {
+  table.cards, table.cards tbody { display: block; }
+  table.cards thead { display: none; }
+  table.cards tr { display: grid; grid-template-columns: 1fr 1fr; column-gap: var(--s4); padding: var(--s3) var(--s4); border-top: 1px solid var(--line); }
+  table.cards tbody:first-of-type tr:first-child { border-top: none; }
+  table.cards td { display: block; height: auto; padding: var(--s1) 0; border: 0; text-align: left; min-width: 0 !important; }
+  table.cards td.wide { grid-column: 1 / -1; }
+  table.spools.cards tr.picked { background: var(--accent-soft); }
+  table.spools.cards tr.picked td { background: none; }
+  table.cards td:empty { display: none; }
+  table.cards td[data-label]::before { content: attr(data-label); display: block; font: var(--t-small); color: var(--muted); }
+  table.cards td br { display: none; }
+  table.cards td.wide br { display: inline; }
+  table.spools.cards tr.click { grid-template-columns: var(--s8) 1fr 1fr; }
+  table.spools.cards td.check { grid-row: 1 / span 6; width: auto; padding-top: var(--s2); }
+  table.spools.cards td.wide { grid-column: 2 / -1; }
+  table.spools.cards tr.group-row { display: flex; align-items: center; gap: var(--s2); padding: var(--s2) var(--s4); background: var(--bg); }
+  table.spools.cards tr.group-row th { display: block; height: auto; padding: 0; border: 0; background: none; }
+  table.spools.cards tr.group-row th.check { width: var(--s8); }
+  .spool-tools .spacer { display: none; }
+  .spool-tools select { flex: 1; min-width: 0; }
+}
