@@ -12,12 +12,13 @@ export function QuoteTab({ onCreated }: { onCreated: (id: number) => void }) {
   const [v, setV] = useState<any>({ copies: 1, labour_min: 0 });
   const [q, setQ] = useState<any>(null);
   const file = printable.find((f) => f.id === Number(v.file_id));
+  const plate = file?.plates.some((p: any) => p.index === Number(v.plate)) ? Number(v.plate) : null;
   useEffect(() => {
     if (!v.file_id) return setQ(null);
     let stale = false;
-    post('/quote', v).then((r) => !stale && setQ(r)).catch(() => !stale && setQ(null));
+    post('/quote', { ...v, plate }).then((r) => !stale && setQ(r)).catch(() => !stale && setQ(null));
     return () => { stale = true; };
-  }, [JSON.stringify(v)]);
+  }, [JSON.stringify(v), plate]);
   if (!printable.length) return <Empty>Upload a sliced <code>.gcode.3mf</code> file to the Library first. The price is worked out from the slicer’s time and filament figures.</Empty>;
   return (
     <div className="grid two">
@@ -25,7 +26,7 @@ export function QuoteTab({ onCreated }: { onCreated: (id: number) => void }) {
         <h3>What to print</h3>
         <Fields values={v} onChange={setV} fields={[
           { key: 'file_id', label: 'Sliced file', type: 'select', full: true, options: printable.map((f) => ({ value: f.id, label: f.name })) },
-          ...(file && file.plates.length > 1 ? [{ key: 'plate', label: 'Plate', type: 'select' as const, options: file.plates.map((p: any) => ({ value: p.index, label: `Plate ${p.index}` })) }] : []),
+          ...(file && file.plates.length > 1 ? [{ key: 'plate', label: 'Plates', type: 'select' as const, required: true, options: [{ value: '', label: `All ${file.plates.length} plates` }, ...file.plates.map((p: any) => ({ value: p.index, label: `Only plate ${p.index}` }))] }] : []),
           { key: 'copies', label: 'Copies', type: 'number', step: '1' },
           { key: 'printer_id', label: 'Printer', type: 'select', options: printers.map((p) => ({ value: p.id, label: p.name })), hint: 'Sets the power and machine rate.' },
           { key: 'labour_min', label: 'Your time (minutes)', type: 'number', step: '1', hint: Number(settings.labour_rate) > 0 ? `Charged at ${money(Number(settings.labour_rate))} per hour.` : 'Set an hourly rate under Settings → Costs to charge for it.' },
@@ -51,7 +52,7 @@ export function QuoteTab({ onCreated }: { onCreated: (id: number) => void }) {
             <div>{q.filaments.map((f: any, i: number) => <span key={i} className="chip"><Swatch color={f.color} /> {f.type} {grams(f.grams * q.copies)}</span>)}</div>
             <footer><span className="spacer" />
               <button className="primary" onClick={() => attempt(async () => {
-                const r = await post('/orders', { title: q.name, status: 'quote', customer_id: v.customer_id || null, items: [{ description: q.name, qty: q.copies, unit_price: Math.round(q.unit_price * 100) / 100, file_id: q.file_id }] });
+                const r = await post('/orders', { title: q.name, status: 'quote', customer_id: v.customer_id || null, items: [{ description: q.name, qty: q.copies, unit_price: Math.round(q.unit_price * 100) / 100, file_id: q.file_id, plate: q.plate }] });
                 notify('Quote created.');
                 onCreated(r.id);
               })}>Create quote</button>
@@ -183,7 +184,7 @@ export function ProjectPage({ id }: { id: number }) {
             <tbody>
               {p.parts.map((f: any) => (
                 <tr key={f.id}>
-                  <td><a href={`#/library/${f.id}`}><b>{f.name}</b></a></td>
+                  <td><a href={`#/library/${f.id}`}><b>{f.name}</b></a>{f.plate_count > 1 && <small className="muted"> · {f.plate_count} plates</small>}</td>
                   <td className="num"><input type="number" min="0" step="1" defaultValue={f.project_qty} aria-label={`Needed of ${f.name}`} style={{ width: 72 }}
                     onBlur={(e) => Number(e.target.value) !== f.project_qty && attempt(() => put(`/files/${f.id}`, { project_qty: Number(e.target.value) || 0 }).then(reload))} /></td>
                   <td className="num">{f.printed}</td><td className="num">{f.waiting}</td>

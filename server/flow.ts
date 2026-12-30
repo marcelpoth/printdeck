@@ -1,4 +1,5 @@
 import { all, get, run, getSetting } from './db.ts';
+import { platesOf } from './plates.ts';
 import { readinessOn, startJob } from './queue.ts';
 
 /** The first job in the queue that could start on this printer right now. Scheduled jobs wait for their time. */
@@ -66,8 +67,9 @@ export function syncOrder(orderId: number | null) {
   const count = (...s: string[]) => jobs.filter((j) => s.includes(j.status)).length;
   const waiting = count('queued', 'starting', 'printing');
   const done = count('done');
-  // What the order asks for: the quantities of its items that have a file, else every print linked to it.
-  const wanted = get('SELECT COALESCE(SUM(qty), 0) n FROM order_items WHERE order_id = ? AND file_id IS NOT NULL', orderId).n || done + waiting;
+  // What the order asks for: every plate of its items that have a file, else every print linked to it.
+  const wanted = all('SELECT i.qty, i.plate, f.plates FROM order_items i JOIN files f ON f.id = i.file_id WHERE i.order_id = ?', orderId)
+    .reduce((n, i) => n + i.qty * (i.plate ? 1 : platesOf(i).length || 1), 0) || done + waiting;
   const lastFinished = jobs.filter((j) => j.finished_at).pop();
   let status = order.status;
   if (!waiting && done > 0 && done >= wanted && lastFinished?.status === 'done') status = 'done';
@@ -75,15 +77,27 @@ export function syncOrder(orderId: number | null) {
   if (status !== order.status) run('UPDATE orders SET status = ? WHERE id = ?', status, orderId);
 }
 
-/** Adds an order's items that have a file to the queue, as many copies as are still missing. */
+/** Adds an order's items that have a file to the queue: for each plate, as many copies as are still missing. */
 export function queueOrder(orderId: number, queue: (fileId: number, extra: any) => number): number {
   let added = 0;
   for (const item of all('SELECT * FROM order_items WHERE order_id = ? AND file_id IS NOT NULL', orderId)) {
-    const file = get('SELECT printable FROM files WHERE id = ?', item.file_id);
+    const file = get('SELECT printable, plates FROM files WHERE id = ?', item.file_id);
     if (!file?.printable) continue;
-    const have = get("SELECT COUNT(*) n FROM jobs WHERE order_id = ? AND file_id = ? AND status NOT IN ('failed', 'cancelled')", orderId, item.file_id).n;
-    for (let i = have; i < Math.round(item.qty); i++, added++) queue(item.file_id, { order_id: orderId });
+    const indexes = platesOf(file).map((p) => p.index);
+    const missing = (item.plate ? [item.plate] : indexes).map((plate) => {
+      const have = get("SELECT COUNT(*) n FROM jobs WHERE order_id = ? AND file_id = ? AND (plate = ? OR ?) AND status NOT IN ('failed', 'cancelled')", orderId, item.file_id, plate, indexes.length < 2).n;
+      return { plate, copies: Math.round(item.qty) - have };
+    });
+    added += queueCopies(missing, (plate) => queue(item.file_id, { order_id: orderId, plate }));
   }
+  return added;
+}
+
+/** Queues the missing copies of each plate, one complete set after the other. Returns how many prints were added. */
+export function queueCopies(missing: { plate: number; copies: number }[], add: (plate: number) => void): number {
+  let added = 0;
+  const most = Math.max(0, ...missing.map((m) => m.copies));
+  for (let left = most; left > 0; left--) for (const m of missing) if (m.copies >= left) { add(m.plate); added++; }
   return added;
 }
 

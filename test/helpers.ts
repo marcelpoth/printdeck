@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { crc32 } from 'node:zlib';
 
 export const ROOT = path.resolve(import.meta.dirname, '..');
 export const PASSWORD = 'test-password-1';
@@ -118,5 +119,39 @@ export const SAMPLE = path.join(ROOT, 'test/fixtures/sample.gcode.3mf');
 export function sampleUpload(name = 'sample.gcode.3mf') {
   const form = new FormData();
   form.append('file', new Blob([fs.readFileSync(SAMPLE)]), name);
+  return form;
+}
+
+/** A zip file without compression. */
+function zip(files: Record<string, Buffer>): Buffer {
+  const parts: Buffer[] = [];
+  const index: Buffer[] = [];
+  let at = 0;
+  for (const [name, data] of Object.entries(files)) {
+    const head = Buffer.alloc(30);
+    head.writeUInt32LE(0x04034b50, 0); head.writeUInt16LE(20, 4);
+    head.writeUInt32LE(crc32(data), 14); head.writeUInt32LE(data.length, 18); head.writeUInt32LE(data.length, 22); head.writeUInt16LE(name.length, 26);
+    const entry = Buffer.alloc(46);
+    entry.writeUInt32LE(0x02014b50, 0); entry.writeUInt16LE(20, 4); head.copy(entry, 6, 4, 30); entry.writeUInt32LE(at, 42);
+    parts.push(head, Buffer.from(name), data);
+    index.push(entry, Buffer.from(name));
+    at += 30 + name.length + data.length;
+  }
+  const dir = Buffer.concat(index);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(Object.keys(files).length, 8); end.writeUInt16LE(Object.keys(files).length, 10); end.writeUInt32LE(dir.length, 12); end.writeUInt32LE(at, 16);
+  return Buffer.concat([...parts, dir, end]);
+}
+
+/** A sliced file with several plates. Each plate lists its filaments; the picture of plate N is the text "picture N" unless given. */
+export function platesUpload(name: string, plates: { id: number; type: string; color: string; used_g: number }[][], pictures?: Buffer[]) {
+  const config = plates.map((used, i) => `<plate><metadata key="index" value="${i + 1}"/><metadata key="prediction" value="3600"/><metadata key="weight" value="${used.reduce((a, f) => a + f.used_g, 0)}"/>${used.map((f) => `<filament id="${f.id}" type="${f.type}" color="${f.color}" used_g="${f.used_g}"/>`).join('')}</plate>`).join('');
+  const files: Record<string, Buffer> = { 'Metadata/slice_info.config': Buffer.from(`<config>${config}</config>`) };
+  plates.forEach((_, i) => {
+    files[`Metadata/plate_${i + 1}.gcode`] = Buffer.from('G28\n');
+    files[`Metadata/plate_${i + 1}.png`] = pictures?.[i] ?? Buffer.from(`picture ${i + 1}`);
+  });
+  const form = new FormData();
+  form.append('file', new Blob([new Uint8Array(zip(files))]), name);
   return form;
 }

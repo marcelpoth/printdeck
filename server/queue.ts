@@ -4,6 +4,7 @@ import { printers, ACTIVE_STATES } from './bambu.ts';
 import type { PrinterConn, PrinterState, Tray } from './bambu.ts';
 import { colorDistance, jobPlate, spoolInSlot } from './jobs.ts';
 import { notify } from './notify.ts';
+import type { Choice, Choices } from './plates.ts';
 
 const fail = (code: number, message: string) => Object.assign(new Error(message), { statusCode: code });
 const traysOf = (s: PrinterState): Tray[] => [...s.ams.flatMap((a) => a.trays), ...(s.external ? [s.external] : [])];
@@ -34,7 +35,45 @@ export interface Readiness {
   fetch: string[];
 }
 
-/** Whether a queued job could start on a printer right now: printer free, right filament loaded, enough of it left. */
+interface Pick { tray?: Tray; score?: number; issue?: string; fetch?: string; spool?: any }
+
+/** The loaded filament closest to what the file was sliced for. */
+function matchingTray(f: any, trays: Tray[]): Pick {
+  const tray = trays
+    .filter((t) => t.type.toUpperCase() === String(f.type).toUpperCase())
+    .sort((a, b) => colorDistance(a.color, f.color) - colorDistance(b.color, f.color))[0];
+  if (!tray) return { issue: `No ${f.type} is loaded` };
+  const score = colorDistance(tray.color, f.color);
+  return { tray, score, issue: score > COLOUR_TOLERANCE ? `${f.type} is loaded, but not in the colour the file was sliced for` : undefined };
+}
+
+/** "PLA", "PLA Matte" and "PLA+" are all PLA. */
+const baseMaterial = (m: string) => m.toUpperCase().split(/[^A-Z0-9]/)[0];
+
+/** The slot holding the filament that was picked by hand, or why it cannot be used on this printer. */
+function chosenTray(c: Choice, f: any, printerId: number, trays: Tray[]): Pick {
+  if ('spool_id' in c) {
+    const spool = get('SELECT s.*, p.name printer_name FROM spools s LEFT JOIN printers p ON p.id = s.printer_id WHERE s.id = ? AND s.archived = 0 AND s.created_at = ?', c.spool_id, c.since);
+    if (!spool) return { issue: `The spool chosen for ${f.type} is no longer in stock`, fetch: 'Choose another filament for this print' };
+    const label = spoolLabel(spool);
+    if (spool.printer_id !== printerId) {
+      const where = spool.printer_id != null ? `it is loaded in ${spool.printer_name}` : spool.location ? `stored in ${spool.location}` : 'no storage location saved';
+      return { issue: `The chosen filament, ${label}, is not loaded`, fetch: `Load ${label} (${Math.round(spool.remaining_g)} g left, ${where}) and link it to its slot` };
+    }
+    const tray = trays.find((t) => t.ams_id === spool.ams_id && t.tray_id === spool.tray_id);
+    if (!tray) return { issue: `The chosen filament, ${label}, is linked to a slot that is empty`, fetch: `Load ${label}` };
+    if (baseMaterial(tray.type) !== baseMaterial(spool.material)) return { issue: `${slotName(tray)} holds ${tray.type}, not the chosen ${label}`, fetch: `Load ${label}, or link the right spool to that slot` };
+    return { tray, spool };
+  }
+  if (c.printer_id !== printerId) return { issue: `The filament chosen for ${f.type} is in another printer`, fetch: 'Choose another filament or printer for this print' };
+  const tray = trays.find((t) => slotIndex(t) === c.slot);
+  if (!tray || tray.type.toUpperCase() !== c.type.toUpperCase() || colorDistance(tray.color, c.color) > COLOUR_TOLERANCE) {
+    return { issue: `The ${c.type} chosen for this print is no longer in its slot`, fetch: 'Load it again, or choose another filament' };
+  }
+  return { tray, spool: { material: tray.type, color_hex: tray.color } };
+}
+
+/** Whether a queued job could start on a printer right now: printer free, right (or chosen) filament loaded, enough of it left. */
 export function readinessOn(job: any, printer: any): Readiness {
   let s: PrinterState | null = null;
   try {
@@ -47,21 +86,28 @@ export function readinessOn(job: any, printer: any): Readiness {
   const mapping: number[] = [];
   let score = 0;
   if (s?.online) {
-    const loaded = traysOf(s).filter((t) => t.type);
+    const trays = traysOf(s).filter((t) => t.type);
+    const choices: Choices = JSON.parse(job.filament_choice || '{}');
+    // What each slot has to deliver, since several of the print's filaments can come from the same spool.
+    const needs = new Map<Tray, { grams: number; filament: any }>();
     for (const f of (jobPlate(job)?.filaments ?? []) as any[]) {
-      const best = loaded
-        .filter((t) => t.type.toUpperCase() === String(f.type).toUpperCase())
-        .sort((a, b) => colorDistance(a.color, f.color) - colorDistance(b.color, f.color))[0];
-      mapping[f.id - 1] = best ? slotIndex(best) : -1;
-      if (best) score += colorDistance(best.color, f.color);
-      const before = issues.length;
-      if (!best) issues.push(`No ${f.type} is loaded`);
-      else if (colorDistance(best.color, f.color) > COLOUR_TOLERANCE) issues.push(`${f.type} is loaded, but not in the colour the file was sliced for`);
-      else {
-        const spool = spoolInSlot(printer.id, best.ams_id, best.tray_id);
-        if (spool && spool.remaining_g < f.used_g) issues.push(`Only ${Math.round(spool.remaining_g)} g left of ${spoolLabel(spool)} in ${slotName(best)}; this print needs ${Math.round(f.used_g)} g`);
+      const pick = choices[f.id] ? chosenTray(choices[f.id], f, printer.id, trays) : matchingTray(f, trays);
+      mapping[f.id - 1] = pick.tray ? slotIndex(pick.tray) : -1;
+      score += pick.score ?? 0;
+      if (pick.issue) {
+        issues.push(pick.issue);
+        fetch.push(pick.fetch ?? spoolToFetch(f, printer.id));
+      } else if (pick.tray) {
+        // With a chosen filament, a replacement has to match that spool and not the file.
+        const like = pick.spool ? { ...f, type: pick.spool.material, color: pick.spool.color_hex || '' } : f;
+        needs.set(pick.tray, { grams: (needs.get(pick.tray)?.grams ?? 0) + f.used_g, filament: like });
       }
-      if (issues.length > before) fetch.push(spoolToFetch(f, printer.id));
+    }
+    for (const [tray, need] of needs) {
+      const spool = spoolInSlot(printer.id, tray.ams_id, tray.tray_id);
+      if (!spool || spool.remaining_g >= need.grams) continue;
+      issues.push(`Only ${Math.round(spool.remaining_g)} g left of ${spoolLabel(spool)} in ${slotName(tray)}; this print needs ${Math.round(need.grams)} g`);
+      fetch.push(spoolToFetch({ ...need.filament, used_g: need.grams }, printer.id));
     }
   }
   const busy = !!s && (ACTIVE_STATES.includes(s.gcode_state) || !!get("SELECT 1 FROM jobs WHERE printer_id = ? AND status IN ('starting', 'printing')", printer.id));

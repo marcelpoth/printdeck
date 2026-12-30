@@ -140,6 +140,9 @@ addColumn('files', 'version_of', 'INTEGER');
 addColumn('files', 'version', 'INTEGER NOT NULL DEFAULT 1');
 addColumn('files', 'project_qty', 'REAL NOT NULL DEFAULT 1');
 addColumn('orders', 'public_token', 'TEXT');
+// Filament picked by hand for a queued print, and which plate an order item needs (empty means all of them)
+addColumn('jobs', 'filament_choice', 'TEXT');
+addColumn('order_items', 'plate', 'INTEGER');
 // Several users. The first password set up is the owner's; others are added under Settings.
 db.exec(`CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, password TEXT NOT NULL,

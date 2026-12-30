@@ -13,8 +13,9 @@ import { parse3mf } from './threemf.ts';
 import { notify, channelNames } from './notify.ts';
 import { loadErrorTexts } from './errors.ts';
 import { readiness, startJob, runSchedule, syncSpools } from './queue.ts';
-import { addFile, cleanName, storagePath, queueFile, scanInbox, INBOX_DIR } from './library.ts';
-import { nextJobFor, plateCleared, syncOrder, queueOrder, search } from './flow.ts';
+import { addFile, cleanName, storagePath, queueFile, scanInbox, plateImage, dropPlateImages, INBOX_DIR } from './library.ts';
+import { cleanChoices, pickPlates, platesOf, printName } from './plates.ts';
+import { nextJobFor, plateCleared, syncOrder, queueOrder, queueCopies, search } from './flow.ts';
 import { orderPdf } from './pdf.ts';
 import { startExtras, haSync, haStatus, plugEnergy, validPlugHost, PLUG_TYPES, spoolsToDry, dryLimits, quote, listBackups, runBackup, BACKUP_DIR } from './extras.ts';
 import { importTodos, isTodoBundle, listTodos, saveTodo, todosDue } from './todos.ts';
@@ -392,7 +393,13 @@ app.delete('/api/files/:id', async (req: any) => {
   run('DELETE FROM files WHERE id = ?', f.id);
   fs.rmSync(f.path, { force: true });
   if (f.thumb) fs.rmSync(f.thumb, { force: true });
+  dropPlateImages(f);
   return { ok: true };
+});
+app.get('/api/files/:id/plates/:plate/thumb', async (req: any, reply) => {
+  const image = await plateImage(fileRow(req.params.id), Number(req.params.plate));
+  if (!image) throw fail(404, 'No thumbnail');
+  return reply.header('Content-Type', 'image/png').header('Cache-Control', 'private, max-age=86400').send(fs.createReadStream(image));
 });
 app.get('/api/files/:id/thumb', async (req: any, reply) => {
   const f = fileRow(req.params.id);
@@ -438,18 +445,25 @@ app.post('/api/todos/import', async (req: any) => {
 const JOB_SELECT = `SELECT j.*, p.name printer_name, o.number order_number, (f.thumb IS NOT NULL OR j.thumb IS NOT NULL) has_thumb
   FROM jobs j LEFT JOIN printers p ON p.id = j.printer_id LEFT JOIN orders o ON o.id = j.order_id LEFT JOIN files f ON f.id = j.file_id`;
 const jobRow = (id: any) => get('SELECT * FROM jobs WHERE id = ?', id) ?? (() => { throw fail(404, 'Job not found'); })();
-const withFilaments = (j: any) => ({ ...j, ams_snapshot: undefined, plate_info: undefined, thumb: undefined, snapshot: !!j.snapshot, timelapse: !!j.timelapse, energy_start: undefined, filaments: all('SELECT * FROM job_filaments WHERE job_id = ?', j.id) });
+const withFilaments = (j: any) => ({ ...j, ams_snapshot: undefined, plate_info: undefined, thumb: undefined, snapshot: !!j.snapshot, timelapse: !!j.timelapse, energy_start: undefined, filament_choice: JSON.parse(j.filament_choice || '{}'), filaments: all('SELECT * FROM job_filaments WHERE job_id = ?', j.id) });
 
+/** For a queued print: the filaments its plate was sliced for, and the plates of its file. */
+const slicedFor = (j: any) => {
+  const plates = j.file_id ? platesOf(get('SELECT plates FROM files WHERE id = ?', j.file_id)) : [];
+  return { needs: plates.find((p) => p.index === j.plate)?.filaments ?? [], plates: plates.map((p) => p.index) };
+};
 app.get('/api/jobs', async (req: any) => {
   const active = req.query.view !== 'history';
   const rows = active
     ? all(`${JOB_SELECT} WHERE j.status IN ('queued', 'starting', 'printing') ORDER BY j.status = 'queued', j.position, j.id`)
     : all(`${JOB_SELECT} WHERE j.status IN ('done', 'failed', 'cancelled') ORDER BY j.finished_at DESC LIMIT ?`, Math.min(Number(req.query.limit) || 300, 2000));
-  return rows.map(withFilaments).map((j) => (j.status === 'queued' ? { ...j, readiness: readiness(j) } : j));
+  const rowsById = new Map(rows.map((j) => [j.id, j]));
+  return rows.map(withFilaments).map((j) => (j.status === 'queued' ? { ...j, ...slicedFor(j), readiness: readiness(rowsById.get(j.id)) } : j));
 });
 app.get('/api/jobs/:id/thumb', async (req: any, reply) => {
   const job = jobRow(req.params.id);
-  const thumb = job.thumb ?? (job.file_id ? get('SELECT thumb FROM files WHERE id = ?', job.file_id)?.thumb : null);
+  const file = job.file_id ? get('SELECT * FROM files WHERE id = ?', job.file_id) : null;
+  const thumb = job.thumb ?? (platesOf(file).length > 1 ? await plateImage(file, job.plate).catch(() => null) : null) ?? file?.thumb;
   if (!thumb || !fs.existsSync(thumb)) throw fail(404, 'No thumbnail');
   return reply.header('Content-Type', 'image/png').header('Cache-Control', 'private, max-age=86400').send(fs.createReadStream(thumb));
 });
@@ -465,12 +479,9 @@ app.post('/api/jobs', async (req: any) => {
   const file = fileRow(b.file_id);
   if (!file.printable) throw fail(400, 'Only sliced .3mf files can be queued. Slice the model and export it as a .gcode.3mf first.');
   const copies = Math.min(Math.max(Number(b.copies) || 1, 1), 50);
-  const ids: number[] = [];
-  for (let i = 0; i < copies; i++) {
-    const pos = get("SELECT COALESCE(MAX(position), 0) + 1 p FROM jobs WHERE status = 'queued'").p;
-    ids.push(insert('jobs', ['name', 'file_id', 'printer_id', 'order_id', 'plate', 'position', 'notes'], { ...b, name: b.name || file.name.replace(/(\.gcode)?\.3mf$/i, ''), plate: b.plate || 1, position: pos }));
-  }
-  return { ids };
+  const plates = pickPlates(file, b.plates ?? (b.plate || platesOf(file)[0]?.index));
+  // One complete set of plates after the other.
+  return { ids: tx(() => Array.from({ length: copies }, () => plates.map((plate) => queueFile(file.id, { ...b, plate }))).flat()) };
 });
 // Log a print by hand (for prints made while the app was not running).
 app.post('/api/jobs/manual', async (req: any) => {
@@ -490,6 +501,12 @@ app.put('/api/jobs/:id', async (req: any) => {
   const job = jobRow(req.params.id);
   const b = req.body ?? {};
   const finished = ['done', 'failed', 'cancelled'].includes(job.status);
+  if (job.status === 'queued' && b.plate !== undefined && Number(b.plate) !== job.plate) {
+    const file = fileRow(job.file_id);
+    [b.plate] = pickPlates(file, b.plate);
+    b.name = printName(file, b.plate, b.name || job.name);
+    run('UPDATE jobs SET filament_choice = ? WHERE id = ?', cleanChoices(JSON.parse(job.filament_choice || '{}'), platesOf(file).find((p) => p.index === b.plate)!.filaments), job.id);
+  }
   update('jobs', job.status === 'queued' ? ['name', 'printer_id', 'order_id', 'plate', 'position', 'notes'] : ['name', 'order_id', 'notes'], job.id, b);
   if (finished) {
     // Saving a finished print counts as having looked it over; the result can be corrected here too.
@@ -500,7 +517,24 @@ app.put('/api/jobs/:id', async (req: any) => {
   if (b.order_id !== undefined) syncOrder(b.order_id || null);
   return { ok: true };
 });
-app.get('/api/jobs/:id', async (req: any) => withFilaments(get(`${JOB_SELECT} WHERE j.id = ?`, req.params.id) ?? jobRow(req.params.id)));
+// Choose which filament a queued print uses. With "all_plates", the other queued plates of the same file (and order) get it too.
+const saveChoice = (job: any, choice: any) => run('UPDATE jobs SET filament_choice = ? WHERE id = ?', cleanChoices(choice, slicedFor(job).needs), job.id);
+app.put('/api/jobs/:id/filament', async (req: any) => {
+  const job = jobRow(req.params.id);
+  const b = req.body ?? {};
+  if (job.status !== 'queued') throw fail(400, 'The filament can only be changed while the print is in the queue');
+  const jobs = b.all_plates ? all("SELECT * FROM jobs WHERE status = 'queued' AND file_id = ? AND order_id IS ?", job.file_id, job.order_id) : [job];
+  tx(() => jobs.forEach((j) => {
+    // Filaments this plate does not use keep what was chosen for them on the other plates.
+    const kept = Object.fromEntries(Object.entries(JSON.parse(j.filament_choice || '{}')).filter(([id]) => !slicedFor(job).needs.some((f) => f.id === Number(id))));
+    saveChoice(j, { ...kept, ...(b.choice ?? {}) });
+  }));
+  return { ok: true, count: jobs.length };
+});
+app.get('/api/jobs/:id', async (req: any) => {
+  const job = withFilaments(get(`${JOB_SELECT} WHERE j.id = ?`, req.params.id) ?? jobRow(req.params.id));
+  return job.status === 'queued' ? { ...job, ...slicedFor(job) } : job;
+});
 app.post('/api/jobs/:id/reviewed', async (req: any) => (run('UPDATE jobs SET reviewed = 1 WHERE id = ?', jobRow(req.params.id).id), { ok: true }));
 app.post('/api/jobs/reorder', async (req: any) => {
   tx(() => (req.body?.ids ?? []).forEach((id: number, i: number) => run("UPDATE jobs SET position = ? WHERE id = ? AND status = 'queued'", i + 1, id)));
@@ -531,6 +565,7 @@ app.put('/api/jobs/:id/schedule', async (req: any) => {
   const printerId = b.printer_id ?? job.printer_id;
   if (!printerId || !get('SELECT 1 FROM printers WHERE id = ?', printerId)) throw fail(400, 'Choose a printer');
   run('UPDATE printers SET plate_clear = 1 WHERE id = ?', printerId); // confirmed in the dialog
+  if (b.filament_choice !== undefined) saveChoice(job, b.filament_choice);
   run('UPDATE jobs SET start_at = ?, scheduled_at = ?, schedule_note = NULL, printer_id = ?, options = ? WHERE id = ?', at.toISOString(), new Date().toISOString(), printerId, JSON.stringify(b.options ?? {}), job.id);
   return { ok: true };
 });
@@ -544,7 +579,7 @@ app.post('/api/jobs/:id/reprint', async (req: any) => {
   const file = job.file_id ? get('SELECT * FROM files WHERE id = ?', job.file_id) : null;
   if (!file?.printable) throw fail(400, 'This print has no sliced file in the Library, so it cannot be queued again. Upload the file to the Library first.');
   const pos = get("SELECT COALESCE(MAX(position), 0) + 1 p FROM jobs WHERE status = 'queued'").p;
-  return { id: insert('jobs', ['name', 'file_id', 'printer_id', 'order_id', 'plate', 'position'], { ...job, position: pos }) };
+  return { id: insert('jobs', ['name', 'file_id', 'printer_id', 'order_id', 'plate', 'position', 'filament_choice'], { ...job, position: pos }) };
 });
 // Close a record by hand if the app missed the end of a print.
 app.post('/api/jobs/:id/finish', async (req: any) => {
@@ -564,7 +599,7 @@ const ORDER_FIELDS = ['number', 'title', 'customer_id', 'status', 'due_date', 'v
 function saveItems(orderId: number, items: any) {
   if (!Array.isArray(items)) return;
   run('DELETE FROM order_items WHERE order_id = ?', orderId);
-  for (const i of items) if (i.description) run('INSERT INTO order_items (order_id, description, qty, unit_price, file_id) VALUES (?, ?, ?, ?, ?)', orderId, i.description, Number(i.qty) || 0, Number(i.unit_price) || 0, Number(i.file_id) || null);
+  for (const i of items) if (i.description) run('INSERT INTO order_items (order_id, description, qty, unit_price, file_id, plate) VALUES (?, ?, ?, ?, ?, ?)', orderId, i.description, Number(i.qty) || 0, Number(i.unit_price) || 0, Number(i.file_id) || null, (Number(i.file_id) && Number(i.plate)) || null);
 }
 app.get('/api/orders', async () => all(`${ORDER_SELECT} ORDER BY o.id DESC`));
 app.get('/api/orders/:id', async (req: any) => {
@@ -626,14 +661,22 @@ app.get('/api/public/order/:token', async (req: any) => {
 });
 
 // ---------- Projects: a parts list of files ----------
+// A file with several plates counts as printed once all of its plates are.
 const projectParts = (id: any) =>
-  all(`SELECT f.id, f.name, f.printable, f.plates, f.project_qty, f.thumb IS NOT NULL has_thumb,
-    (SELECT COUNT(*) FROM jobs j JOIN files v ON v.id = j.file_id WHERE COALESCE(v.version_of, v.id) = COALESCE(f.version_of, f.id) AND j.status = 'done') printed,
-    (SELECT COUNT(*) FROM jobs j JOIN files v ON v.id = j.file_id WHERE COALESCE(v.version_of, v.id) = COALESCE(f.version_of, f.id) AND j.status IN ('queued', 'starting', 'printing')) waiting
+  all(`SELECT f.id, f.version_of, f.name, f.printable, f.plates, f.project_qty, f.thumb IS NOT NULL has_thumb
     FROM files f WHERE f.project_id = ? AND NOT EXISTS (SELECT 1 FROM files n WHERE COALESCE(n.version_of, n.id) = COALESCE(f.version_of, f.id) AND n.version > f.version) ORDER BY f.name`, id)
-    .map((f) => {
-      const plate = JSON.parse(f.plates)[0];
-      return { ...f, plates: undefined, hours: (plate?.prediction_s ?? 0) / 3600, grams: plate?.weight_g ?? 0 };
+    .map(({ version_of, plates: json, ...f }) => {
+      const plates = platesOf({ plates: json });
+      const counts = all(`SELECT j.plate, SUM(j.status = 'done') done, SUM(j.status IN ('queued', 'starting', 'printing')) waiting
+        FROM jobs j JOIN files v ON v.id = j.file_id WHERE COALESCE(v.version_of, v.id) = ? GROUP BY j.plate`, version_of ?? f.id);
+      const count = (plate: number) => counts.filter((c) => plates.length < 2 || c.plate === plate).reduce((a, c) => ({ done: a.done + c.done, waiting: a.waiting + c.waiting }), { done: 0, waiting: 0 });
+      const each = (plates.length ? plates.map((p) => p.index) : [1]).map((plate) => ({ plate, ...count(plate) }));
+      const printed = Math.min(...each.map((e) => e.done));
+      return {
+        ...f, printed, waiting: Math.min(...each.map((e) => e.done + e.waiting)) - printed,
+        missing: each.map((e) => ({ plate: e.plate, copies: f.project_qty - e.done - e.waiting })),
+        plate_count: plates.length, hours: plates.reduce((a, p) => a + p.prediction_s, 0) / 3600, grams: plates.reduce((a, p) => a + p.weight_g, 0),
+      };
     });
 app.get('/api/projects/:id', async (req: any) => {
   const p = get('SELECT * FROM projects WHERE id = ?', req.params.id);
@@ -645,7 +688,7 @@ app.post('/api/projects/:id/queue', async (req: any) =>
     let added = 0;
     for (const f of projectParts(req.params.id)) {
       if (!f.printable) continue;
-      for (let i = f.printed + f.waiting; i < f.project_qty; i++) { queueFile(f.id); added++; }
+      added += queueCopies(f.missing, (plate) => queueFile(f.id, { plate }));
     }
     return { added };
   }),

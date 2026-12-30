@@ -10,6 +10,7 @@ import { notify } from './notify.ts';
 import { jobHooks, recalcCosts } from './jobs.ts';
 import { planStarts } from './flow.ts';
 import { startJob } from './queue.ts';
+import { mergeFilaments, platesOf } from './plates.ts';
 
 export const SNAP_DIR = path.join(DATA_DIR, 'snapshots');
 export const LAPSE_DIR = path.join(DATA_DIR, 'timelapse');
@@ -235,16 +236,16 @@ export function spoolsToDry() {
 export function quote(b: any) {
   const file = get('SELECT * FROM files WHERE id = ?', b.file_id);
   if (!file?.printable) throw Object.assign(new Error('Choose a sliced file'), { statusCode: 400 });
-  const plates = JSON.parse(file.plates) as any[];
-  const plate = plates.find((p) => p.index === Number(b.plate)) ?? plates[0];
-  if (!plate) throw Object.assign(new Error('The file has no plate data'), { statusCode: 400 });
+  // One plate, or all of them: a file with several plates makes one product.
+  const plates = platesOf(file).filter((p) => !Number(b.plate) || p.index === Number(b.plate));
+  if (!plates.length) throw Object.assign(new Error('The file has no plate data'), { statusCode: 400 });
   const copies = Math.max(1, Math.round(Number(b.copies) || 1));
   const printer = get('SELECT * FROM printers WHERE id = ?', b.printer_id) ?? get('SELECT * FROM printers WHERE enabled = 1 ORDER BY id LIMIT 1');
   const perGram = (type: string) =>
     get('SELECT SUM(price) / SUM(initial_g) v FROM spools WHERE price > 0 AND initial_g > 0 AND upper(material) = upper(?)', type)?.v ??
     get('SELECT SUM(price) / SUM(initial_g) v FROM spools WHERE price > 0 AND initial_g > 0')?.v ?? 0;
-  const filaments = (plate.filaments as any[]).map((f) => ({ type: f.type, color: f.color, grams: f.used_g, cost: f.used_g * perGram(f.type) }));
-  const hours = plate.prediction_s / 3600;
+  const filaments = mergeFilaments(plates).map((f) => ({ type: f.type, color: f.color, grams: f.used_g, cost: f.used_g * perGram(f.type) }));
+  const hours = plates.reduce((a, p) => a + p.prediction_s, 0) / 3600;
   const each = {
     filament: filaments.reduce((a, f) => a + f.cost, 0),
     energy: printer ? (printer.power_watts / 1000) * hours * Number(getSetting('kwh_price') || 0) : 0,
@@ -255,7 +256,7 @@ export function quote(b: any) {
   const cost = (each.filament + each.energy + each.machine) * copies + labour;
   const price = cost * (1 + markup / 100);
   return {
-    file_id: file.id, name: file.name.replace(/(\.gcode)?\.3mf$/i, ''), plate: plate.index, copies, printer_name: printer?.name ?? null,
+    file_id: file.id, name: file.name.replace(/(\.gcode)?\.3mf$/i, ''), plate: Number(b.plate) || null, copies, printer_name: printer?.name ?? null,
     hours: hours * copies, grams: filaments.reduce((a, f) => a + f.grams, 0) * copies, filaments,
     filament: each.filament * copies, energy: each.energy * copies, machine: each.machine * copies, labour, cost, markup_pct: markup,
     price, unit_price: price / copies,

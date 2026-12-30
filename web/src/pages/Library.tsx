@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useData, api, post, put, del, attempt, notify, bytes, day, dur, grams } from '../api';
 import { Badge, Empty, Fields, Modal, PageHead, Swatch } from '../ui';
+import { FilamentPicker, mergeFilaments, PlatePicker } from './Plates';
 
 const StlViewer = lazy(() => import('./StlViewer'));
 
@@ -22,7 +23,16 @@ function FileModal({ file, files, projects, onClose, reload }: { file: any; file
   const { data: printers } = useData<any[]>('/printers', []);
   const { data: orders } = useData<any[]>('/orders', []);
   const [v, setV] = useState<any>(file);
-  const [q, setQ] = useState<any>({ plate: file.plates[0]?.index ?? 1, copies: 1 });
+  const [q, setQ] = useState<any>({ copies: 1 });
+  const [plates, setPlates] = useState<number[]>(file.plates.map((p: any) => p.index));
+  const [choice, setChoice] = useState<any>({});
+  const filaments = mergeFilaments(file.plates.filter((p: any) => plates.includes(p.index)));
+  const copies = Math.min(Math.max(Math.floor(Number(q.copies)) || 1, 1), 50);
+  const prints = plates.length * copies;
+  const queue = () => attempt(async () => {
+    const r = await post('/jobs', { ...q, copies, plates, file_id: file.id, filament_choice: choice });
+    notify(r.ids.length === 1 ? 'Added to the queue.' : `${r.ids.length} prints added to the queue.`);
+  });
   const save = () => attempt(() => put(`/files/${file.id}`, v).then(reload), 'Saved.');
   return (
     <Modal title={file.name} onClose={onClose} wide>
@@ -70,13 +80,14 @@ function FileModal({ file, files, projects, onClose, reload }: { file: any; file
           {file.printable ? (
             <div className="subpanel">
               <h4>Add to print queue</h4>
+              {file.plates.length > 1 && <PlatePicker file={file} value={plates} onChange={setPlates} />}
               <Fields values={q} onChange={setQ} fields={[
-                { key: 'plate', label: 'Plate', type: 'select', required: true, options: file.plates.map((p: any) => ({ value: p.index, label: `Plate ${p.index}` })) },
-                { key: 'copies', label: 'Copies', type: 'number', step: '1' },
+                { key: 'copies', label: file.plates.length > 1 ? 'Copies of each plate' : 'Copies', type: 'number', step: '1' },
                 { key: 'printer_id', label: 'Printer', type: 'select', options: printers.map((p) => ({ value: p.id, label: p.name })) },
                 { key: 'order_id', label: 'Order', type: 'select', options: orders.map((o) => ({ value: o.id, label: `${o.number} ${o.title}` })) },
               ]} />
-              <footer><span className="spacer" /><button onClick={() => attempt(() => post('/jobs', { ...q, plate: Number(q.plate), file_id: file.id }), 'Added to the queue.')}>Add to queue</button></footer>
+              {filaments.length > 0 && <><h4>Filament</h4><FilamentPicker filaments={filaments} value={choice} onChange={setChoice} printerId={Number(q.printer_id) || null} copies={copies} /></>}
+              <footer><span className="spacer" /><button disabled={!plates.length} onClick={queue}>{prints > 1 ? `Add ${prints} prints to queue` : 'Add to queue'}</button></footer>
             </div>
           ) : (
             <p className="muted subpanel">To print this from PrintDeck, slice it in Bambu Studio or OrcaSlicer and upload the exported <code>.gcode.3mf</code> (File → Export → Export plate sliced file).</p>

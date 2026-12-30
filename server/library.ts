@@ -3,6 +3,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { all, get, run, getSetting, DATA_DIR, FILES_DIR, THUMBS_DIR } from './db.ts';
 import { parse3mf } from './threemf.ts';
+import { cleanChoices, platesOf, printName } from './plates.ts';
 
 export const kindOf = (name: string) => {
   const n = name.toLowerCase();
@@ -47,16 +48,43 @@ export async function adoptFile(source: string, name: string): Promise<number> {
   return addFile(stored, name);
 }
 
-export function queueFile(fileId: number, extra: { printer_id?: number | null; order_id?: number | null; plate?: number } = {}): number {
+const plateThumb = (fileId: number, plate: number) => path.join(THUMBS_DIR, `${fileId}-plate-${plate}.png`);
+/** The slicer's picture of one plate, read from the file the first time it is needed. Null when there is none. */
+export async function plateImage(file: any, plate: number): Promise<string | null> {
+  if (!platesOf(file).some((p) => p.index === plate)) return null;
+  const image = plateThumb(file.id, plate);
+  if (fs.existsSync(image)) return image;
+  if (!fs.existsSync(file.path)) return null;
+  const { thumbnail } = await parse3mf(file.path, plate);
+  if (!thumbnail) return null;
+  fs.writeFileSync(image, thumbnail);
+  return image;
+}
+/** Removes the plate pictures of a deleted file, whose number may be used again. */
+export const dropPlateImages = (file: any) => platesOf(file).forEach((p) => fs.rmSync(plateThumb(file.id, p.index), { force: true }));
+
+export interface QueueExtra { name?: string; printer_id?: number | null; order_id?: number | null; notes?: string | null; plate?: number | null; filament_choice?: any }
+
+/** Adds one plate of a sliced file to the end of the queue: the given one, or the first. */
+export function queueFile(fileId: number, extra: QueueExtra = {}): number {
   const file = get('SELECT * FROM files WHERE id = ?', fileId);
+  const plates = platesOf(file);
+  const plate = extra.plate || plates[0]?.index || 1;
   const pos = get("SELECT COALESCE(MAX(position), 0) + 1 p FROM jobs WHERE status = 'queued'").p;
-  // What worked last time for this file is used again: the plate and the start options. The printer is left open so
+  // The start options that worked last time for this file are used again. The printer is left open so
   // that whichever suitable printer is free can take it.
-  const last = get("SELECT plate, options FROM jobs WHERE file_id = ? AND status = 'done' ORDER BY finished_at DESC LIMIT 1", fileId);
-  const plate = extra.plate || last?.plate || JSON.parse(file.plates)[0]?.index || 1;
+  const last = get("SELECT options FROM jobs WHERE file_id = ? AND status = 'done' ORDER BY plate = ? DESC, finished_at DESC LIMIT 1", fileId, plate);
+  const choice = cleanChoices(extra.filament_choice, plates.find((p) => p.index === plate)?.filaments ?? []);
   return Number(
-    run('INSERT INTO jobs (name, file_id, printer_id, order_id, plate, position, options) VALUES (?, ?, ?, ?, ?, ?, ?)', file.name.replace(/(\.gcode)?\.3mf$/i, ''), fileId, extra.printer_id ?? null, extra.order_id ?? null, plate, pos, last?.options ?? null).lastInsertRowid,
+    run('INSERT INTO jobs (name, file_id, printer_id, order_id, plate, position, options, notes, filament_choice) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      printName(file, plate, extra.name), fileId, extra.printer_id || null, extra.order_id || null, plate, pos, last?.options ?? null, extra.notes || null, choice).lastInsertRowid,
   );
+}
+
+/** Adds every plate of a sliced file to the queue: together they make one copy. */
+export function queueAllPlates(fileId: number, extra: QueueExtra = {}): number[] {
+  const plates = platesOf(get('SELECT plates FROM files WHERE id = ?', fileId));
+  return (plates.length ? plates.map((p) => p.index) : [1]).map((plate) => queueFile(fileId, { ...extra, plate }));
 }
 
 // ---------- Inbox folder ----------
@@ -95,7 +123,7 @@ export async function scanInbox(handle?: InboxHandler) {
         const id = await adoptFile(full, cleanName(name));
         seen.delete(name);
         const file = get('SELECT printable FROM files WHERE id = ?', id);
-        if (file?.printable && getSetting('inbox_queue') !== '0') queueFile(id);
+        if (file?.printable && getSetting('inbox_queue') !== '0') queueAllPlates(id);
         console.log(`Inbox: added "${name}" to the library${file?.printable && getSetting('inbox_queue') !== '0' ? ' and the queue' : ''}`);
       } catch (e: any) {
         failed.set(name, mark);

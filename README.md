@@ -17,6 +17,8 @@ Self-hosted 3D print management for Bambu Lab printers. One Docker container, ma
 - **Orders to queue**: choose a file per order item and queue everything the order needs in one step; the order follows its prints to "in progress" and "done".
 - **Which spool to fetch**: when a queued print lacks filament, the queue says which spool to load and where it is stored.
 - **Search everything** with Ctrl+K, and a phone layout that can be added to the home screen.
+- **Several plates**: tick the plates of a sliced file to print and queue them in one step, each as its own print. Orders, projects and the price calculator count every plate of a file.
+- **Choose the filament**: pick a spool in stock, or a loaded slot, when you add a print to the queue or while it waits there. The print then only starts by itself with that filament. Without a choice, the closest match is used.
 - **Smart queue**: each queued print shows whether it can start now: printer free, right filament loaded, enough left on the spool.
 - **Scheduled starts**: start a queued print by itself at a set time. It is skipped, with a notification, if the printer is busy or offline, the filament is wrong, or another print has run on the printer since you scheduled it.
 - **Print again** from the history, and **failure statistics** per printer, material and file.
@@ -33,7 +35,7 @@ It talks to the printers directly (MQTT, FTPS and the camera stream). It does no
 
 - **Timelapse and final photo**: per printer, a timelapse of each print and a photo of the result on the print's record (and as a push message with ntfy).
 - **Picture check**: an optional, simple comparison of camera frames that warns when the picture changes sharply or freezes during a print. It is not a trained failure detector and can raise false alarms.
-- **Start by itself**: optionally start the next job when a printer is free, its plate is marked clear and the right filament is loaded. With several printers, a job without a chosen printer goes to the one whose loaded filament is closest in colour, then to the least used one. Plate and start options from the last successful print of a file are reused.
+- **Start by itself**: optionally start the next job when a printer is free, its plate is marked clear and the right filament is loaded. With several printers, a job without a chosen printer goes to the one whose loaded filament is closest in colour, then to the least used one. Start options from the last successful print of a file are reused.
 - **Drying and weighing**: per-material limits for how long a spool may sit out before drying, a "Dried today" button, AMS dryness on the printer page, and setting what is left from a scale reading.
 - **Spool list**: quick filters (low, in a printer, on the shelf, to dry, never used), grouping by material, brand or location, sorting, and actions on several spools at once: move, mark as dried, print labels, archive or delete. Opening a spool shows the prints it was used for and how long it lasts at the current pace.
 - **Colour overview**: every spool as a ring in its colour, grouped by material.
@@ -82,8 +84,8 @@ and Settings → Device), then add the printer under Printers.
 
 ## Printing from the app
 
-Slice in Bambu Studio or OrcaSlicer and export the sliced plate (**File → Export → Export plate sliced file**, a
-`.gcode.3mf`). Upload it to the Library, choose **Add to queue**, then **Start** under Prints. You choose which AMS slot
+Slice in Bambu Studio or OrcaSlicer and export the sliced plate, or all plates in one file (**File → Export → Export
+plate sliced file** or **Export all plates' sliced file**, a `.gcode.3mf`). Upload it to the Library, choose **Add to queue**, then **Start** under Prints. You choose which AMS slot
 each filament comes from. Jobs never start on their own: you confirm the build plate is clear each time.
 
 Prints started from Bambu Studio, OrcaSlicer or the printer's screen are logged too. PrintDeck reads the sliced file
