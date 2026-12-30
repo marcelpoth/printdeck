@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react';
 import { api, useData, usePrinterStates, post, put, del, attempt, notify, money, grams, dur, dayTime, slotName, isActive } from '../api';
 import type { Tray } from '../api';
+import { FilamentChips, FilamentModal, FilamentPicker, spoolLabel, trayIndex, traysOf } from './Plates';
 import { Badge, Bar, Empty, Fields, Modal, PageHead, Status, Swatch, Tabs } from '../ui';
 
-const spoolLabel = (s: any) => `${[s.brand, s.material, s.color_name].filter(Boolean).join(' ')} (${grams(s.remaining_g)})`;
-const trayIndex = (t: Tray) => (t.ams_id === 255 ? 254 : t.ams_id * 4 + t.tray_id);
 
 function colorDistance(a: string, b: string) {
   const rgb = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) || 0);
@@ -42,13 +41,14 @@ function StartModal({ job, onClose, reload }: { job: any; onClose: () => void; r
   const [printerId, setPrinterId] = useState<number | ''>(job.printer_id ?? '');
   const [mapping, setMapping] = useState<Record<number, number>>({});
   const [opts, setOpts] = useState<any>({ bed_levelling: 1, flow_cali: 0, vibration_cali: 0, timelapse: 0 });
+  const [choice, setChoice] = useState<any>(job.filament_choice ?? {});
   const [clear, setClear] = useState(false);
   const [busy, setBusy] = useState(false);
   const [later, setLater] = useState(!!job.start_at);
   const [at, setAt] = useState(() => localInput(job.start_at ? new Date(job.start_at) : new Date(Date.now() + 3600_000)));
   const schedule = async () => {
     setBusy(true);
-    const ok = await attempt(() => put(`/jobs/${job.id}/schedule`, { start_at: new Date(at).toISOString(), printer_id: printerId, options: opts }), 'Scheduled.');
+    const ok = await attempt(() => put(`/jobs/${job.id}/schedule`, { start_at: new Date(at).toISOString(), printer_id: printerId, options: opts, filament_choice: choice }), 'Scheduled.');
     setBusy(false);
     if (ok) {
       reload();
@@ -61,11 +61,20 @@ function StartModal({ job, onClose, reload }: { job: any; onClose: () => void; r
   const s = printerId ? states[printerId] : undefined;
   const plate = files.find((f) => f.id === job.file_id)?.plates.find((p: any) => p.index === job.plate);
   const filaments: any[] = plate?.filaments ?? [];
-  const trays: Tray[] = s ? [...s.ams.flatMap((a) => a.trays), ...(s.external ? [s.external] : [])] : [];
+  const trays = traysOf(s);
+  // The slot with the filament picked in the queue; -1 when it is not loaded in this printer. Without a pick, the best match.
+  const slotFor = (f: any) => {
+    const c = job.filament_choice?.[f.id];
+    if (!c) return bestTray(f, trays);
+    if (!c.spool_id) return c.printer_id === printerId && trays.some((t) => t.type === c.type && trayIndex(t) === c.slot) ? c.slot : -1;
+    const spool = spools.find((x) => x.id === c.spool_id && x.printer_id === printerId);
+    const tray = spool && trays.find((t) => t.type && t.ams_id === spool.ams_id && t.tray_id === spool.tray_id);
+    return tray ? trayIndex(tray) : -1;
+  };
   const trayKey = trays.map((t) => `${trayIndex(t)}${t.type}${t.color}`).join();
   useEffect(() => {
-    setMapping(Object.fromEntries(filaments.map((f) => [f.id, bestTray(f, trays)])));
-  }, [printerId, trayKey, filaments.length]);
+    setMapping(Object.fromEntries(filaments.map((f) => [f.id, slotFor(f)])));
+  }, [printerId, trayKey, filaments.length, spools.length]);
   const ready = !!s?.online && !isActive(s);
   const start = async () => {
     setBusy(true);
@@ -96,9 +105,10 @@ function StartModal({ job, onClose, reload }: { job: any; onClose: () => void; r
         </label>
         {later && <label><span>Start at</span><input type="datetime-local" value={at} min={localInput(new Date())} onChange={(e) => setAt(e.target.value)} /></label>}
       </div>
-      {later && <div className="notice info">PrintDeck starts this print by itself at that time and picks the slots then. It does not start if the printer is busy or offline, the right filament is not loaded, or another print has run on the printer in the meantime. You get a notification if it is skipped.</div>}
+      {later && <div className="notice info">PrintDeck starts this print by itself at that time, with the filament chosen below. It does not start if the printer is busy or offline, the right filament is not loaded, or another print has run on the printer in the meantime. You get a notification if it is skipped.</div>}
       {printerId && !ready && !later && <div className="notice warn">{s?.online ? 'This printer is busy.' : 'This printer is offline.'}</div>}
       {plate && <p className="muted">Plate {plate.index} · about {dur(plate.prediction_s)} · {grams(plate.weight_g)} of filament</p>}
+      {filaments.length > 0 && later && <><h4>Filament</h4><FilamentPicker filaments={filaments} value={choice} onChange={setChoice} printerId={printerId || null} /></>}
       {filaments.length > 0 && printerId && !later && (
         <>
           <h4>Filament</h4>
@@ -114,7 +124,7 @@ function StartModal({ job, onClose, reload }: { job: any; onClose: () => void; r
                   {trays.filter((t) => t.type).map((t) => <option key={trayIndex(t)} value={trayIndex(t)}>{slotName(t.ams_id, t.tray_id)}: {t.name || t.type}</option>)}
                 </select>
                 <small className={spool && spool.remaining_g < f.used_g ? 'bad-text' : 'muted'}>
-                  {!chosen ? '' : !spool ? 'No spool linked to this slot: usage will not be deducted.' : spool.remaining_g < f.used_g ? `Only ${grams(spool.remaining_g)} left on this spool.` : `${grams(spool.remaining_g)} on the spool`}
+                  {!chosen ? (job.filament_choice?.[f.id] ? 'The filament chosen in the queue is not loaded in this printer. Choose a slot, or load it first.' : '') : !spool ? 'No spool linked to this slot: usage will not be deducted.' : spool.remaining_g < f.used_g ? `Only ${grams(spool.remaining_g)} left on this spool.` : `${grams(spool.remaining_g)} on the spool`}
                 </small>
               </div>
             );
@@ -198,6 +208,8 @@ export function JobModal({ job, onClose, reload }: { job: any; onClose: () => vo
             { key: 'finished_at', label: 'Date', type: 'date' as const },
           ] : []),
           ...(!manual && finished ? [{ key: 'status', label: 'Result', type: 'select' as const, required: true, options: [{ value: 'done', label: 'Done' }, { value: 'failed', label: 'Failed' }, { value: 'cancelled', label: 'Cancelled' }] }] : []),
+          ...(job.status === 'queued' && job.plates?.length > 1 ? [{ key: 'plate', label: 'Plate', type: 'select' as const, required: true, options: job.plates.map((n: number) => ({ value: n, label: `Plate ${n}` })) }] : []),
+          ...(job.status === 'queued' && !job.start_at ? [{ key: 'printer_id', label: 'Printer', type: 'select' as const, options: printers.map((p) => ({ value: p.id, label: p.name })) }] : []),
           { key: 'order_id', label: 'Order', type: 'select', options: orderOpts },
           { key: 'notes', label: 'Notes', type: 'textarea' },
         ]} />
@@ -219,6 +231,8 @@ function Queue({ openId }: { openId?: number }) {
   const states = usePrinterStates();
   const [start, setStart] = useState<any>(null);
   const [edit, setEdit] = useState<any>(null);
+  const [filament, setFilament] = useState<any>(null);
+  const { data: spools } = useData<any[]>('/spools', []);
   const key = Object.values(states).map((s) => s.gcode_state).join();
   useEffect(reload, [key, reload]);
   // Opened from search: show that print.
@@ -260,10 +274,11 @@ function Queue({ openId }: { openId?: number }) {
       {loaded && !queued.length && <Empty>The queue is empty. Upload a sliced <code>.3mf</code> in the <a href="#/library">Library</a> and choose “Add to queue”.</Empty>}
       {queued.map((j, i) => (
         <div className="card job" key={j.id}>
-          {j.has_thumb ? <img src={`/api/jobs/${j.id}/thumb`} alt="" /> : <div className="thumb-blank" />}
+          {j.has_thumb ? <img src={`/api/jobs/${j.id}/thumb?plate=${j.plate}`} alt="" /> : <div className="thumb-blank" />}
           <div className="grow">
             <b>{j.name}</b><br />
-            <small className="muted">{j.printer_name ?? 'Any printer'} · plate {j.plate}{j.order_number ? ` · order ${j.order_number}` : ''}</small>
+            <small className="muted">{j.printer_name ?? 'Any printer'} · plate {j.plate}{j.plates?.length > 1 ? ` of ${j.plates.length}` : ''}{j.order_number ? ` · order ${j.order_number}` : ''}</small>
+            <FilamentChips job={j} spools={spools} onClick={() => setFilament(j)} />
             <div className="ready">
               {j.start_at && <Badge kind="info">Starts {dayTime(j.start_at)}</Badge>}
               <Ready job={j} />
@@ -278,6 +293,7 @@ function Queue({ openId }: { openId?: number }) {
           <button className="primary" onClick={() => setStart(j)}>Start…</button>
         </div>
       ))}
+      {filament && <FilamentModal job={filament} siblings={queued.filter((x) => x.id !== filament.id && x.file_id === filament.file_id && x.order_id === filament.order_id).length} onClose={() => setFilament(null)} reload={reload} />}
       {start && <StartModal job={start} onClose={() => setStart(null)} reload={reload} />}
       {edit && <JobModal job={edit} onClose={() => setEdit(null)} reload={reload} />}
     </>

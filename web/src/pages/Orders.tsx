@@ -43,10 +43,13 @@ function OrderModal({ id, customers, onClose, reload }: { id: number | null; cus
         {items.map((it, i) => (
           <div className="item-row" key={i}>
             <input value={it.description} onChange={(e) => setItem(i, { description: e.target.value })} placeholder="Description" aria-label="Description" />
-            <select value={it.file_id ?? ''} aria-label="File to print" title="File to print for this item"
-              onChange={(e) => { const f = printable.find((x) => x.id === Number(e.target.value)); setItem(i, { file_id: f?.id ?? null, description: it.description || (f ? f.name.replace(/(\.gcode)?\.3mf$/i, '') : '') }); }}>
+            <select value={it.file_id ? `${it.file_id}${it.plate ? `:${it.plate}` : ''}` : ''} aria-label="File to print" title="File to print for this item"
+              onChange={(e) => { const [fileId, plate] = e.target.value.split(':').map(Number); const f = printable.find((x) => x.id === fileId); setItem(i, { file_id: f?.id ?? null, plate: plate || null, description: it.description || (f ? f.name.replace(/(\.gcode)?\.3mf$/i, '') : '') }); }}>
               <option value="">No file</option>
-              {printable.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+              {printable.flatMap((f) => (f.plates.length < 2 ? [<option key={f.id} value={f.id}>{f.name}</option>] : [
+                <option key={f.id} value={f.id}>{f.name}, all {f.plates.length} plates</option>,
+                ...f.plates.map((p: any) => <option key={`${f.id}:${p.index}`} value={`${f.id}:${p.index}`}>{f.name}, only plate {p.index}</option>),
+              ]))}
             </select>
             <input type="number" step="any" value={it.qty} onChange={(e) => setItem(i, { qty: e.target.value })} aria-label="Quantity" />
             <input type="number" step="any" value={it.unit_price} onChange={(e) => setItem(i, { unit_price: e.target.value })} aria-label="Unit price" />
