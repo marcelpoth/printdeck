@@ -61,7 +61,7 @@ export class Client {
   del = (url: string) => this.call('DELETE', url);
 }
 
-export interface App { base: string; dir: string; owner: Client; client: () => Client; stop: () => Promise<void> }
+export interface App { base: string; dir: string; owner: Client; client: () => Client; stop: (keep?: boolean) => Promise<void> }
 
 function stopChild(child: ChildProcess): Promise<void> {
   return new Promise((resolve) => {
@@ -73,8 +73,7 @@ function stopChild(child: ChildProcess): Promise<void> {
 }
 
 /** Starts PrintDeck on a free port with an empty data folder, signed in as the owner. */
-export async function startApp(env: Record<string, string> = {}): Promise<App> {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'printdeck-test-'));
+export async function startApp(env: Record<string, string> = {}, dir = fs.mkdtempSync(path.join(os.tmpdir(), 'printdeck-test-'))): Promise<App> {
   const port = await freePort();
   let log = '';
   const child = spawn(process.execPath, [...NODE_ARGS, 'server/index.ts'], {
@@ -94,7 +93,7 @@ export async function startApp(env: Record<string, string> = {}): Promise<App> {
   if (status !== 200) throw new Error('Could not sign in to the test app');
   return {
     base, dir, owner, client: () => new Client(base),
-    stop: async () => { await stopChild(child); fs.rmSync(dir, { recursive: true, force: true }); },
+    stop: async (keep = false) => { await stopChild(child); if (!keep) fs.rmSync(dir, { recursive: true, force: true }); },
   };
 }
 

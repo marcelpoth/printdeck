@@ -3,6 +3,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { all, get, run, getSetting, DATA_DIR, FILES_DIR, THUMBS_DIR } from './db.ts';
 import { parse3mf } from './threemf.ts';
+import { dropIfEmpty, makeCurrent, makeVersion, projectFor, rootOf, sameFile, versionsOf } from './projects.ts';
 import { cleanChoices, platesOf, printName } from './plates.ts';
 
 export const kindOf = (name: string) => {
@@ -15,13 +16,13 @@ export const cleanName = (name: string) => path.basename(name || 'file').replace
 /** A new, unique place in the library's storage for a file with this name. */
 export const storagePath = (name: string) => path.join(FILES_DIR, `${Date.now()}-${randomBytes(4).toString('hex')}${path.extname(name).toLowerCase()}`);
 
-/** Registers a file that is already in the library's storage: reads its slicer data and cover image. */
+/** Registers a file that is already in the library's storage: reads its slicer data and cover image. Without a project, it goes where its name fits. */
 export async function addFile(stored: string, name: string, projectId: number | null = null): Promise<number> {
   const kind = kindOf(name);
   let info = { plates: [] as any[], printable: false, thumbnail: null as Buffer | null };
   if (kind === '3mf') info = await parse3mf(stored).catch(() => info);
   const id = Number(
-    run('INSERT INTO files (name, kind, size, path, printable, plates, project_id) VALUES (?, ?, ?, ?, ?, ?, ?)', name, kind, fs.statSync(stored).size, stored, info.printable, JSON.stringify(info.plates), projectId).lastInsertRowid,
+    run('INSERT INTO files (name, kind, size, path, printable, plates, project_id) VALUES (?, ?, ?, ?, ?, ?, ?)', name, kind, fs.statSync(stored).size, stored, info.printable, JSON.stringify(info.plates), projectId ?? projectFor(name)).lastInsertRowid,
   );
   if (info.thumbnail) {
     const thumb = path.join(THUMBS_DIR, `${id}.png`);
@@ -31,13 +32,27 @@ export async function addFile(stored: string, name: string, projectId: number | 
   return id;
 }
 
-/** Moves a file into the library, or returns the copy that is already there (same name and size). */
-export async function adoptFile(source: string, name: string): Promise<number> {
-  const existing = get('SELECT id FROM files WHERE name = ? AND size = ? ORDER BY id DESC LIMIT 1', name, fs.statSync(source).size);
-  if (existing) {
-    fs.rmSync(source, { force: true });
-    return existing.id;
+const identical = (a: string, b: string) => fs.existsSync(a) && fs.statSync(a).size === fs.statSync(b).size && fs.readFileSync(a).equals(fs.readFileSync(b));
+
+/**
+ * Adds a file that is already in the library's storage. One that is there already is not stored twice, and one with
+ * the name of an earlier file becomes its next version. `inUse` false keeps the earlier version as the one in use.
+ */
+export async function placeFile(stored: string, name: string, { projectId = null, note = null, inUse = true }: { projectId?: number | null; note?: string | null; inUse?: boolean } = {}): Promise<{ id: number; version: number; known: boolean }> {
+  const twin = all('SELECT * FROM files WHERE name = ? AND size = ? ORDER BY id DESC', name, fs.statSync(stored).size).find((f) => (!projectId || f.project_id === projectId) && identical(f.path, stored));
+  if (twin) {
+    fs.rmSync(stored, { force: true });
+    return { id: twin.id, version: twin.version, known: true };
   }
+  const kind = kindOf(name);
+  const printable = kind === '3mf' && (await parse3mf(stored).catch(() => null))?.printable === true;
+  const old = sameFile({ name, kind, printable }, projectId);
+  const id = await addFile(stored, name, old?.project_id ?? projectId);
+  return { id, version: old ? makeVersion(id, old, note, inUse) : 1, known: false };
+}
+
+/** Moves a file from elsewhere into the library. */
+export async function adoptFile(source: string, name: string, options: { note?: string; inUse?: boolean } = {}): Promise<number> {
   const stored = storagePath(name);
   try {
     fs.renameSync(source, stored);
@@ -45,7 +60,19 @@ export async function adoptFile(source: string, name: string): Promise<number> {
     fs.copyFileSync(source, stored); // another disk or share
     fs.rmSync(source, { force: true });
   }
-  return addFile(stored, name);
+  return (await placeFile(stored, name, options)).id;
+}
+
+/** Deletes one version of a file. If it was the one in use, the newest that is left takes over. */
+export function deleteFile(f: any) {
+  run('DELETE FROM files WHERE id = ?', f.id);
+  const [next] = versionsOf(rootOf(f));
+  if (!next) run('DELETE FROM set_items WHERE file_root = ?', rootOf(f));
+  else if (f.is_current) makeCurrent(next);
+  fs.rmSync(f.path, { force: true });
+  if (f.thumb) fs.rmSync(f.thumb, { force: true });
+  dropPlateImages(f);
+  dropIfEmpty(f.project_id);
 }
 
 const plateThumb = (fileId: number, plate: number) => path.join(THUMBS_DIR, `${fileId}-plate-${plate}.png`);
@@ -63,7 +90,7 @@ export async function plateImage(file: any, plate: number): Promise<string | nul
 /** Removes the plate pictures of a deleted file, whose number may be used again. */
 export const dropPlateImages = (file: any) => platesOf(file).forEach((p) => fs.rmSync(plateThumb(file.id, p.index), { force: true }));
 
-export interface QueueExtra { name?: string; printer_id?: number | null; order_id?: number | null; notes?: string | null; plate?: number | null; filament_choice?: any }
+export interface QueueExtra { name?: string; printer_id?: number | null; order_id?: number | null; notes?: string | null; plate?: number | null; filament_choice?: any; build_id?: number | null; build_item?: number | null }
 
 /** Adds one plate of a sliced file to the end of the queue: the given one, or the first. */
 export function queueFile(fileId: number, extra: QueueExtra = {}): number {
@@ -76,8 +103,8 @@ export function queueFile(fileId: number, extra: QueueExtra = {}): number {
   const last = get("SELECT options FROM jobs WHERE file_id = ? AND status = 'done' ORDER BY plate = ? DESC, finished_at DESC LIMIT 1", fileId, plate);
   const choice = cleanChoices(extra.filament_choice, plates.find((p) => p.index === plate)?.filaments ?? []);
   return Number(
-    run('INSERT INTO jobs (name, file_id, printer_id, order_id, plate, position, options, notes, filament_choice) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      printName(file, plate, extra.name), fileId, extra.printer_id || null, extra.order_id || null, plate, pos, last?.options ?? null, extra.notes || null, choice).lastInsertRowid,
+    run('INSERT INTO jobs (name, file_id, printer_id, order_id, plate, position, options, notes, filament_choice, build_id, build_item) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      printName(file, plate, extra.name), fileId, extra.printer_id || null, extra.order_id || null, plate, pos, last?.options ?? null, extra.notes || null, choice, extra.build_id ?? null, extra.build_item ?? null).lastInsertRowid,
   );
 }
 

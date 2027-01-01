@@ -54,6 +54,14 @@ export function useData<T = any>(path: string | null, initial: T): { data: T; re
   return { data, reload, loaded };
 }
 
+/** State that is remembered in the browser: for good, or with sessionStorage until the tab is closed. */
+export function useStored<T extends object>(key: string, initial: T, store: Storage = localStorage): [T, (v: T) => void] {
+  const [value, setValue] = useState<T>(() => {
+    try { return { ...initial, ...JSON.parse(store.getItem(key) ?? '{}') }; } catch { return initial; }
+  });
+  return [value, (v) => { setValue(v); try { store.setItem(key, JSON.stringify(v)); } catch { /* full or blocked: only remembered on this page */ } }];
+}
+
 // ----- Live printer state -----
 export interface Tray { ams_id: number; tray_id: number; type: string; color: string; name: string; remain: number; uuid: string; weight: number }
 export interface PState {

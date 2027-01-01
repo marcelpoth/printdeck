@@ -136,6 +136,16 @@ export function Tabs({ tabs, value, onChange }: { tabs: [string, string][]; valu
   );
 }
 
+/** A search box above a list, with further filters beside it. */
+export function Finder({ value, onChange, placeholder, children }: { value: string; onChange: (v: string) => void; placeholder: string; children?: ReactNode }) {
+  return <div className="spool-tools"><input type="search" value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} aria-label={placeholder} />{children}</div>;
+}
+/** Whether every word of the search is somewhere in these values. */
+export const finds = (q: string, ...values: any[]) => {
+  const text = values.filter((v) => v != null).join(' ').toLowerCase();
+  return q.toLowerCase().split(/\s+/).every((w) => text.includes(w));
+};
+
 export function PageHead({ title, children }: { title: string; children?: ReactNode }) {
   return (
     <div className="page-head">

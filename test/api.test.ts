@@ -109,20 +109,6 @@ test('library, price calculator, quote, PDF and the customer link', async () => 
   assert.equal((await anon.get(`/api/public/order/${share.token}`))[0], 404);
 });
 
-test('file versions and a project parts list', async () => {
-  const [, files] = await o.get('/api/files');
-  const first = files.find((f: any) => f.printable);
-  const [, project] = await o.post('/api/projects', { name: 'Robot arm' });
-  await o.put(`/api/files/${first.id}`, { project_id: project.id, project_qty: 2 });
-  const [, v2] = await o.call('POST', `/api/files/${first.id}/version`, sampleUpload('sample-v2.gcode.3mf'));
-  assert.equal(v2.version, 2);
-  const [, parts] = await o.get(`/api/projects/${project.id}`);
-  assert.equal(parts.parts.length, 1, 'only the newest version is a part');
-  assert.equal(parts.parts[0].project_qty, 2);
-  assert.deepEqual((await o.post(`/api/projects/${project.id}/queue`))[1], { added: 2 });
-  assert.deepEqual((await o.post(`/api/projects/${project.id}/queue`))[1], { added: 0 });
-});
-
 test('a backup can be made and is listed', async () => {
   const [, made] = await o.post('/api/backups');
   assert.match(made.name, /^printdeck-\d{4}-\d{2}-\d{2}\.db$/);

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, useData, usePrinterStates, post, put, del, attempt, notify, money, grams, dur, dayTime, slotName, isActive } from '../api';
 import type { Tray } from '../api';
 import { FilamentChips, FilamentModal, FilamentPicker, spoolLabel, trayIndex, traysOf } from './Plates';
-import { Badge, Bar, Empty, Fields, Modal, PageHead, Status, Swatch, Tabs } from '../ui';
+import { Badge, Bar, Empty, Fields, Finder, finds, Modal, PageHead, Status, Swatch, Tabs } from '../ui';
 
 
 function colorDistance(a: string, b: string) {
@@ -208,7 +208,7 @@ export function JobModal({ job, onClose, reload }: { job: any; onClose: () => vo
             { key: 'finished_at', label: 'Date', type: 'date' as const },
           ] : []),
           ...(!manual && finished ? [{ key: 'status', label: 'Result', type: 'select' as const, required: true, options: [{ value: 'done', label: 'Done' }, { value: 'failed', label: 'Failed' }, { value: 'cancelled', label: 'Cancelled' }] }] : []),
-          ...(job.status === 'queued' && job.plates?.length > 1 ? [{ key: 'plate', label: 'Plate', type: 'select' as const, required: true, options: job.plates.map((n: number) => ({ value: n, label: `Plate ${n}` })) }] : []),
+          ...(job.status === 'queued' && !job.build_id && job.plates?.length > 1 ? [{ key: 'plate', label: 'Plate', type: 'select' as const, required: true, options: job.plates.map((n: number) => ({ value: n, label: `Plate ${n}` })) }] : []),
           ...(job.status === 'queued' && !job.start_at ? [{ key: 'printer_id', label: 'Printer', type: 'select' as const, options: printers.map((p) => ({ value: p.id, label: p.name })) }] : []),
           { key: 'order_id', label: 'Order', type: 'select', options: orderOpts },
           { key: 'notes', label: 'Notes', type: 'textarea' },
@@ -271,13 +271,13 @@ function Queue({ openId }: { openId?: number }) {
         );
       })}
       <h3>Queue</h3>
-      {loaded && !queued.length && <Empty>The queue is empty. Upload a sliced <code>.3mf</code> in the <a href="#/library">Library</a> and choose “Add to queue”.</Empty>}
+      {loaded && !queued.length && <Empty>The queue is empty. Upload a sliced <code>.3mf</code> in the <a href="#/library">Library</a> and choose “Print complete”.</Empty>}
       {queued.map((j, i) => (
         <div className="card job" key={j.id}>
           {j.has_thumb ? <img src={`/api/jobs/${j.id}/thumb?plate=${j.plate}`} alt="" /> : <div className="thumb-blank" />}
           <div className="grow">
             <b>{j.name}</b><br />
-            <small className="muted">{j.printer_name ?? 'Any printer'} · plate {j.plate}{j.plates?.length > 1 ? ` of ${j.plates.length}` : ''}{j.order_number ? ` · order ${j.order_number}` : ''}</small>
+            <small className="muted">{j.printer_name ?? 'Any printer'} · plate {j.plate}{j.plates?.length > 1 ? ` of ${j.plates.length}` : ''}{j.build_number ? <> · <a href={`#/library/project/${j.project_id}`}>{j.project_name}, build {j.build_number}</a></> : null}{j.order_number ? ` · order ${j.order_number}` : ''}</small>
             <FilamentChips job={j} spools={spools} onClick={() => setFilament(j)} />
             <div className="ready">
               {j.start_at && <Badge kind="info">Starts {dayTime(j.start_at)}</Badge>}
@@ -301,11 +301,16 @@ function Queue({ openId }: { openId?: number }) {
 }
 
 function History({ onlyReview }: { onlyReview?: boolean }) {
-  const { data: all, reload, loaded } = useData<any[]>('/jobs?view=history', []);
+  const { data: all, reload, loaded } = useData<any[]>('/jobs?view=history&limit=2000', []);
   const [edit, setEdit] = useState<any>(null);
   const [review, setReview] = useState(!!onlyReview);
   const toReview = all.filter((j) => !j.reviewed);
-  const jobs = review ? toReview : all;
+  const [q, setQ] = useState('');
+  const [result, setResult] = useState('');
+  const [printer, setPrinter] = useState('');
+  const [limit, setLimit] = useState(200);
+  const jobs = (review ? toReview : all).filter((j) => (!result || j.status === result) && (!printer || j.printer_name === printer)
+    && finds(q, j.name, j.project_name, j.order_number, j.fail_reason, j.notes, j.build_number && `build ${j.build_number}`, ...j.filaments.map((f: any) => f.label)));
   // Refresh when a printer changes state, so a print that just ended shows up.
   const key = Object.values(usePrinterStates()).map((s) => s.gcode_state).join();
   useEffect(() => {
@@ -316,16 +321,21 @@ function History({ onlyReview }: { onlyReview?: boolean }) {
     <>
       <div className="row"><span className="muted">{jobs.length} print{jobs.length === 1 ? '' : 's'}
         {toReview.length > 0 && <>{' · '}<label className="inline"><input type="checkbox" checked={review} onChange={(e) => setReview(e.target.checked)} /> Only the {toReview.length} to check</label></>}</span><button onClick={() => setEdit({ status: 'done', duration_min: 60, filaments: [] })}>Log a print by hand</button></div>
-      {loaded && review && !jobs.length && <Empty>Every finished print has been checked.</Empty>}
+      {all.length > 0 && <Finder value={q} onChange={setQ} placeholder="Search print, project, order or filament">
+        <select value={result} onChange={(e) => setResult(e.target.value)} aria-label="Result"><option value="">Any result</option><option value="done">Done</option><option value="failed">Failed</option><option value="cancelled">Cancelled</option></select>
+        <select value={printer} onChange={(e) => setPrinter(e.target.value)} aria-label="Printer"><option value="">Any printer</option>{[...new Set(all.map((j) => j.printer_name).filter(Boolean))].map((n) => <option key={n}>{n}</option>)}</select>
+      </Finder>}
+      {loaded && all.length > 0 && !jobs.length && !(review && !toReview.length) && <Empty>No print matches.</Empty>}
+      {loaded && review && !toReview.length && <Empty>Every finished print has been checked.</Empty>}
       {loaded && !all.length && <Empty>No finished prints yet. Prints are recorded automatically while PrintDeck is connected to a printer, however they were started.</Empty>}
       {jobs.length > 0 && (
         <div className="table-wrap">
           <table className="cards">
             <thead><tr><th>Print</th><th>Printer</th><th>Finished</th><th className="num">Duration</th><th className="num">Filament</th><th className="num">Cost</th><th>Result</th></tr></thead>
             <tbody>
-              {jobs.map((j) => (
+              {jobs.slice(0, limit).map((j) => (
                 <tr key={j.id} className="click" onClick={() => setEdit(j)}>
-                  <td className="wide"><b>{j.name}</b>{j.order_number && <small className="muted"> · {j.order_number}</small>}{j.fail_reason && <><br /><small className="bad-text reason">{j.fail_reason}</small></>}</td>
+                  <td className="wide"><b>{j.name}</b>{j.build_number && <small className="muted"> · build {j.build_number}</small>}{j.order_number && <small className="muted"> · {j.order_number}</small>}{j.fail_reason && <><br /><small className="bad-text reason">{j.fail_reason}</small></>}</td>
                   <td data-label="Printer">{j.printer_name}</td>
                   <td data-label="Finished">{dayTime(j.finished_at)}</td>
                   <td className="num" data-label="Duration">{dur(j.duration_s)}</td>
@@ -338,6 +348,7 @@ function History({ onlyReview }: { onlyReview?: boolean }) {
           </table>
         </div>
       )}
+      {jobs.length > limit && <p><button onClick={() => setLimit(limit + 200)}>Show more</button></p>}
       {edit && <JobModal job={edit} onClose={() => setEdit(null)} reload={reload} />}
     </>
   );

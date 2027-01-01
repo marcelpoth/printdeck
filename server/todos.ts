@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import yauzl from 'yauzl';
-import { all, get, run, tx, db } from './db.ts';
+import { addColumn, all, get, run, tx, db } from './db.ts';
 import { addFile, cleanName, storagePath } from './library.ts';
+import { makeVersion } from './projects.ts';
 
 // Things to do that are not a print job: test a new model, check its fit, photograph it, publish it.
 // They are added by hand, or taken in from a batch file: a zip named *.todo.zip that holds todos.json and,
@@ -13,6 +14,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS todos (
   file_id INTEGER REFERENCES files(id) ON DELETE SET NULL, done_at TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 )`);
+addColumn('todos', 'project_id', 'INTEGER REFERENCES projects(id) ON DELETE SET NULL');
 
 export interface Step { group: string; text: string; done: boolean }
 export interface TodoPlate { name: string; hours: number; grams: number }
@@ -34,7 +36,8 @@ const plates = (v: any): TodoPlate[] => (Array.isArray(v) ? v : []).slice(0, 100
 
 export const isTodoBundle = (name: string) => /\.todo\.zip$/i.test(name);
 
-const SELECT = `SELECT t.*, f.name file_name, f.thumb FROM todos t LEFT JOIN files f ON f.id = t.file_id`;
+const SELECT = `SELECT t.*, f.name file_name, f.thumb, COALESCE(f.project_id, t.project_id) project_id, p.name project_name
+  FROM todos t LEFT JOIN files f ON f.id = t.file_id LEFT JOIN projects p ON p.id = COALESCE(f.project_id, t.project_id)`;
 const shape = (t: any) => ({ ...t, steps: JSON.parse(t.steps), plates: JSON.parse(t.plates), thumb: !!t.thumb });
 export const listTodos = () => all(`${SELECT} ORDER BY t.done_at IS NOT NULL, t.done_at DESC, t.due_date IS NULL, t.due_date, t.id`).map(shape);
 /** Open to-dos that are overdue or due within a week. */
@@ -52,6 +55,7 @@ export function saveTodo(id: any, body: any): number {
   if (b.details !== undefined) set.details = text(b.details, 20_000) || null;
   if (b.notes !== undefined) set.notes = text(b.notes, 20_000) || null;
   if (b.steps !== undefined) set.steps = JSON.stringify(steps(b.steps));
+  if (b.project_id !== undefined) set.project_id = Number(b.project_id) || null;
   if (b.done !== undefined) set.done_at = b.done ? new Date().toISOString() : null;
   const keys = Object.keys(set);
   if (id == null) return Number(run(`INSERT INTO todos (${keys.join(', ')}) VALUES (${keys.map(() => '?').join(', ')})`, ...Object.values(set)).lastInsertRowid);
@@ -130,11 +134,7 @@ export async function importTodos(zipPath: string, maxFile: number): Promise<{ a
       continue;
     }
     const id = await addFile(target, name, before?.project_id ?? null);
-    if (before) {
-      const root = before.version_of ?? before.id;
-      const next = get('SELECT MAX(version) + 1 v FROM files WHERE id = ? OR version_of = ?', root, root).v;
-      run('UPDATE files SET version_of = ?, version = ?, tags = ?, project_qty = ? WHERE id = ?', root, next, before.tags, before.project_qty, id);
-    }
+    if (before) makeVersion(id, before);
     fileIds.set(entryName, id);
     files++;
   }

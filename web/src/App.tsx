@@ -10,7 +10,8 @@ import { Orders } from './pages/Orders';
 import { Maintenance } from './pages/Maintenance';
 import { Settings } from './pages/Settings';
 import { ClearPage, SearchPalette } from './pages/Flow';
-import { OrderPrint, ProjectPage, PublicStatus } from './pages/More';
+import { ProjectPage } from './pages/Project';
+import { OrderPrint, PublicStatus } from './pages/More';
 import { Icon } from './icons';
 
 const THEMES = ['auto', 'light', 'dark'] as const;
@@ -103,7 +104,7 @@ export function App() {
     : section === 'clear' ? <ClearPage id={Number(param)} />
     : section === 'filament' ? <Filament view={param} id={Number(sub) || 0} />
     : section === 'prints' ? <Prints key={hash} view={param} id={Number(sub) || 0} />
-    : section === 'library' ? (param === 'project' ? <ProjectPage id={Number(sub)} /> : <Library id={Number(param) || 0} />)
+    : section === 'library' ? (param === 'project' ? <ProjectPage key={sub} id={Number(sub)} /> : <Library id={Number(param) || 0} />)
     : section === 'todo' ? <Todos id={Number(param) || 0} />
     : section === 'orders' ? (param === 'print' ? <OrderPrint id={Number(sub)} /> : <Orders key={param} id={Number(param) || 0} />)
     : section === 'maintenance' ? <Maintenance />

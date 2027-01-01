@@ -13,11 +13,15 @@ import { parse3mf } from './threemf.ts';
 import { notify, channelNames } from './notify.ts';
 import { loadErrorTexts } from './errors.ts';
 import { readiness, startJob, runSchedule, syncSpools } from './queue.ts';
-import { addFile, cleanName, storagePath, queueFile, scanInbox, plateImage, dropPlateImages, INBOX_DIR } from './library.ts';
+import { addFile, cleanName, deleteFile, placeFile, storagePath, queueFile, scanInbox, plateImage, INBOX_DIR } from './library.ts';
+import { makeCurrent, makeVersion, moveFile, moveLibraryToProjects } from './projects.ts';
+import { buildUsing, orderExtraCost, progress, syncBuild, takeFromStock } from './builds.ts';
+import { projectRoutes } from './project-routes.ts';
+import { quote } from './costs.ts';
 import { cleanChoices, pickPlates, platesOf, printName } from './plates.ts';
-import { nextJobFor, plateCleared, syncOrder, queueOrder, queueCopies, search } from './flow.ts';
+import { nextJobFor, plateCleared, syncOrder, queueOrder, search } from './flow.ts';
 import { orderPdf } from './pdf.ts';
-import { startExtras, haSync, haStatus, plugEnergy, validPlugHost, PLUG_TYPES, spoolsToDry, dryLimits, quote, listBackups, runBackup, BACKUP_DIR } from './extras.ts';
+import { startExtras, haSync, haStatus, plugEnergy, validPlugHost, PLUG_TYPES, spoolsToDry, dryLimits, listBackups, runBackup, BACKUP_DIR } from './extras.ts';
 import { importTodos, isTodoBundle, listTodos, saveTodo, todosDue } from './todos.ts';
 import { trackState, expireStarting, finalizeJob, setJobFilaments, recalcCosts, requestCancel } from './jobs.ts';
 
@@ -173,7 +177,7 @@ function crud(name: string, table: string, fields: string[], listSql?: string, c
   app.delete(`/api/${name}/:id`, async (req: any) => (run(`DELETE FROM ${table} WHERE id = ?`, req.params.id), { ok: true }));
 }
 
-crud('projects', 'projects', ['name', 'description'], 'SELECT p.*, (SELECT COUNT(*) FROM files f WHERE f.project_id = p.id) file_count FROM projects p ORDER BY p.name');
+projectRoutes(app);
 crud('customers', 'customers', ['name', 'email', 'phone', 'address', 'notes'], 'SELECT * FROM customers ORDER BY name');
 crud('parts', 'parts', ['name', 'category', 'qty', 'min_qty', 'price', 'location', 'compatible', 'notes'], 'SELECT * FROM parts ORDER BY category, name');
 
@@ -349,51 +353,65 @@ const fileRow = (id: any) => get('SELECT * FROM files WHERE id = ?', id) ?? (() 
 const publicFile = (f: any) => ({ ...f, path: undefined, plates: JSON.parse(f.plates), thumb: !!f.thumb });
 
 app.get('/api/files', async () => all("SELECT f.*, p.name project_name, (SELECT COUNT(*) FROM jobs j WHERE j.file_id = f.id AND j.status = 'done') printed, (SELECT COUNT(*) FROM jobs j WHERE j.file_id = f.id AND j.status IN ('queued', 'starting', 'printing')) waiting FROM files f LEFT JOIN projects p ON p.id = f.project_id ORDER BY f.id DESC").map(publicFile));
-app.post('/api/files', async (req: any) => {
-  const ids: number[] = [];
-  let projectId: any = null;
-  for await (const part of req.parts()) {
-    if (part.type !== 'file') {
-      if (part.fieldname === 'project_id' && part.value) projectId = Number(part.value);
-      continue;
+/** Stores the files of an upload, and returns them with the other fields of the form. */
+async function receive(req: any): Promise<{ files: { stored: string; name: string }[]; fields: Record<string, string> }> {
+  const files: { stored: string; name: string }[] = [];
+  const fields: Record<string, string> = {};
+  try {
+    for await (const part of req.parts()) {
+      if (part.type !== 'file') { fields[part.fieldname] = String(part.value ?? ''); continue; }
+      const name = cleanName(part.filename);
+      const stored = storagePath(name);
+      files.push({ stored, name });
+      await pipeline(part.file, fs.createWriteStream(stored));
+      if (part.file.truncated) throw fail(413, `${name} is larger than the upload limit`);
     }
-    const name = cleanName(part.filename);
-    const stored = storagePath(name);
-    await pipeline(part.file, fs.createWriteStream(stored));
-    if (part.file.truncated) {
-      fs.rmSync(stored, { force: true });
-      throw fail(413, `${name} is larger than the upload limit`);
-    }
-    const id = await addFile(stored, name, projectId);
-    ids.push(id);
+    if (!files.length) throw fail(400, 'No file received');
+  } catch (e) {
+    for (const f of files) fs.rmSync(f.stored, { force: true });
+    throw e;
   }
-  if (!ids.length) throw fail(400, 'No file received');
-  return { ids };
+  return { files, fields };
+}
+// New files go to the given project, or to the one their name fits. A file with a known name becomes a new version.
+app.post('/api/files', async (req: any) => {
+  const { files, fields } = await receive(req);
+  const projectId = Number(fields.project_id) || null;
+  if (projectId && !get('SELECT 1 FROM projects WHERE id = ?', projectId)) {
+    for (const f of files) fs.rmSync(f.stored, { force: true });
+    throw fail(404, 'Project not found');
+  }
+  const added: { id: number; version: number; known: boolean; name: string; project_id: number }[] = [];
+  for (const f of files) {
+    const r = await placeFile(f.stored, f.name, { projectId, note: fields.note?.trim() || null });
+    added.push({ ...r, name: f.name, project_id: fileRow(r.id).project_id });
+  }
+  return { ids: added.map((a) => a.id), added };
 });
-// A new version of a file: kept next to the earlier ones, which stay linked to the prints made from them.
+// A new version of a file, whatever it is called: kept next to the earlier ones, which stay linked to the prints made from them.
 app.post('/api/files/:id/version', async (req: any) => {
   const old = fileRow(req.params.id);
-  const root = old.version_of ?? old.id;
-  let id = 0;
-  for await (const part of req.parts()) {
-    if (part.type !== 'file' || id) continue;
-    const name = cleanName(part.filename);
-    const stored = storagePath(name);
-    await pipeline(part.file, fs.createWriteStream(stored));
-    id = await addFile(stored, name, old.project_id);
-  }
-  if (!id) throw fail(400, 'No file received');
-  const next = get('SELECT COALESCE(MAX(version), 1) + 1 v FROM files WHERE id = ? OR version_of = ?', root, root).v;
-  run('UPDATE files SET version_of = ?, version = ?, tags = ?, project_qty = ? WHERE id = ?', root, next, old.tags, old.project_qty, id);
-  return { id, version: next };
+  const { files: [file, ...more], fields } = await receive(req);
+  for (const f of more) fs.rmSync(f.stored, { force: true });
+  const id = await addFile(file.stored, file.name, old.project_id);
+  return { id, version: makeVersion(id, old, fields.note?.trim().slice(0, 2000) || null) };
 });
-app.put('/api/files/:id', async (req: any) => (update('files', ['name', 'tags', 'project_id', 'project_qty', 'notes'], req.params.id, req.body), { ok: true }));
+// Use this version from now on, for example to go back to an earlier one. Builds under way keep theirs.
+app.post('/api/files/:id/current', async (req: any) => (makeCurrent(fileRow(req.params.id)), { ok: true }));
+app.put('/api/files/:id', async (req: any) => {
+  const f = fileRow(req.params.id);
+  const b = req.body ?? {};
+  tx(() => {
+    update('files', ['name', 'tags', 'project_qty', 'notes', 'version_note'], f.id, b);
+    if (b.project_id !== undefined) moveFile({ ...f, name: b.name || f.name }, b.project_id === 'new' ? null : Number(b.project_id) || null);
+  });
+  return { ok: true, project_id: fileRow(f.id).project_id };
+});
 app.delete('/api/files/:id', async (req: any) => {
   const f = fileRow(req.params.id);
-  run('DELETE FROM files WHERE id = ?', f.id);
-  fs.rmSync(f.path, { force: true });
-  if (f.thumb) fs.rmSync(f.thumb, { force: true });
-  dropPlateImages(f);
+  const build = buildUsing(f.id);
+  if (build) throw fail(400, `Build ${build.number} is being printed from this version. Finish or stop the build first.`);
+  deleteFile(f);
   return { ok: true };
 });
 app.get('/api/files/:id/plates/:plate/thumb', async (req: any, reply) => {
@@ -442,8 +460,9 @@ app.post('/api/todos/import', async (req: any) => {
 });
 
 // ---------- Jobs: queue and history ----------
-const JOB_SELECT = `SELECT j.*, p.name printer_name, o.number order_number, (f.thumb IS NOT NULL OR j.thumb IS NOT NULL) has_thumb
-  FROM jobs j LEFT JOIN printers p ON p.id = j.printer_id LEFT JOIN orders o ON o.id = j.order_id LEFT JOIN files f ON f.id = j.file_id`;
+const JOB_SELECT = `SELECT j.*, p.name printer_name, o.number order_number, b.number build_number, b.qty build_qty, COALESCE(b.project_id, f.project_id) project_id, pr.name project_name, (f.thumb IS NOT NULL OR j.thumb IS NOT NULL) has_thumb
+  FROM jobs j LEFT JOIN printers p ON p.id = j.printer_id LEFT JOIN orders o ON o.id = j.order_id LEFT JOIN files f ON f.id = j.file_id
+  LEFT JOIN builds b ON b.id = j.build_id LEFT JOIN projects pr ON pr.id = COALESCE(b.project_id, f.project_id)`;
 const jobRow = (id: any) => get('SELECT * FROM jobs WHERE id = ?', id) ?? (() => { throw fail(404, 'Job not found'); })();
 const withFilaments = (j: any) => ({ ...j, ams_snapshot: undefined, plate_info: undefined, thumb: undefined, snapshot: !!j.snapshot, timelapse: !!j.timelapse, energy_start: undefined, filament_choice: JSON.parse(j.filament_choice || '{}'), filaments: all('SELECT * FROM job_filaments WHERE job_id = ?', j.id) });
 
@@ -502,6 +521,7 @@ app.put('/api/jobs/:id', async (req: any) => {
   const b = req.body ?? {};
   const finished = ['done', 'failed', 'cancelled'].includes(job.status);
   if (job.status === 'queued' && b.plate !== undefined && Number(b.plate) !== job.plate) {
+    if (job.build_id) throw fail(400, 'This print belongs to a build, so its plate cannot be changed. Add the other plate to the queue from the project instead.');
     const file = fileRow(job.file_id);
     [b.plate] = pickPlates(file, b.plate);
     b.name = printName(file, b.plate, b.name || job.name);
@@ -513,6 +533,7 @@ app.put('/api/jobs/:id', async (req: any) => {
     run('UPDATE jobs SET reviewed = 1, status = ? WHERE id = ?', ['done', 'failed', 'cancelled'].includes(b.status) ? b.status : job.status, job.id);
     if (Array.isArray(b.filaments)) setJobFilaments(job.id, b.filaments, 'manual');
   }
+  syncBuild(job.build_id, finished && job.status === 'done' && b.status !== undefined && b.status !== 'done');
   syncOrder(job.order_id);
   if (b.order_id !== undefined) syncOrder(b.order_id || null);
   return { ok: true };
@@ -579,7 +600,10 @@ app.post('/api/jobs/:id/reprint', async (req: any) => {
   const file = job.file_id ? get('SELECT * FROM files WHERE id = ?', job.file_id) : null;
   if (!file?.printable) throw fail(400, 'This print has no sliced file in the Library, so it cannot be queued again. Upload the file to the Library first.');
   const pos = get("SELECT COALESCE(MAX(position), 0) + 1 p FROM jobs WHERE status = 'queued'").p;
-  return { id: insert('jobs', ['name', 'file_id', 'printer_id', 'order_id', 'plate', 'position', 'filament_choice'], { ...job, position: pos }) };
+  // It counts for the same build, as long as that still misses this plate.
+  const build = job.build_id ? get("SELECT * FROM builds WHERE id = ? AND status = 'active'", job.build_id) : null;
+  const wanted = build && progress(build)[job.build_item]?.missing > 0;
+  return { id: insert('jobs', ['name', 'file_id', 'printer_id', 'order_id', 'plate', 'position', 'filament_choice', 'build_id', 'build_item'], { ...job, position: pos, build_id: wanted ? job.build_id : null, build_item: wanted ? job.build_item : null }) };
 });
 // Close a record by hand if the app missed the end of a print.
 app.post('/api/jobs/:id/finish', async (req: any) => {
@@ -595,23 +619,26 @@ const ORDER_SELECT = `SELECT o.*, c.name customer_name,
   (SELECT COALESCE(SUM(total_cost), 0) FROM jobs j WHERE j.order_id = o.id) cost,
   (SELECT COUNT(*) FROM jobs j WHERE j.order_id = o.id) job_count
   FROM orders o LEFT JOIN customers c ON c.id = o.customer_id`;
+/** Adds what an order costs besides its prints: bought parts and products from stock. */
+const withExtraCost = (o: any) => { const extra_cost = orderExtraCost(o.id); return { ...o, extra_cost, cost: o.cost + extra_cost }; };
 const ORDER_FIELDS = ['number', 'title', 'customer_id', 'status', 'due_date', 'vat_rate', 'notes'];
 function saveItems(orderId: number, items: any) {
   if (!Array.isArray(items)) return;
   run('DELETE FROM order_items WHERE order_id = ?', orderId);
-  for (const i of items) if (i.description) run('INSERT INTO order_items (order_id, description, qty, unit_price, file_id, plate) VALUES (?, ?, ?, ?, ?, ?)', orderId, i.description, Number(i.qty) || 0, Number(i.unit_price) || 0, Number(i.file_id) || null, (Number(i.file_id) && Number(i.plate)) || null);
+  for (const i of items) if (i.description) run('INSERT INTO order_items (order_id, description, qty, unit_price, set_id, file_id, plate) VALUES (?, ?, ?, ?, ?, ?, ?)', orderId, i.description, Number(i.qty) || 0, Number(i.unit_price) || 0, Number(i.set_id) || null, (!Number(i.set_id) && Number(i.file_id)) || null, (!Number(i.set_id) && Number(i.file_id) && Number(i.plate)) || null);
 }
-app.get('/api/orders', async () => all(`${ORDER_SELECT} ORDER BY o.id DESC`));
+app.get('/api/orders', async () => all(`${ORDER_SELECT} ORDER BY o.id DESC`).map(withExtraCost));
 app.get('/api/orders/:id', async (req: any) => {
   const o = get(`${ORDER_SELECT} WHERE o.id = ?`, req.params.id);
   if (!o) throw fail(404, 'Order not found');
-  return { ...o, items: all('SELECT * FROM order_items WHERE order_id = ? ORDER BY id', o.id), jobs: all(`${JOB_SELECT} WHERE j.order_id = ? ORDER BY j.id`, o.id) };
+  return { ...withExtraCost(o), from_stock: get('SELECT COALESCE(SUM(qty), 0) n FROM reservations WHERE order_id = ?', o.id).n, items: all('SELECT * FROM order_items WHERE order_id = ? ORDER BY id', o.id), jobs: all(`${JOB_SELECT} WHERE j.order_id = ? ORDER BY j.id`, o.id) };
 });
 app.post('/api/orders', async (req: any) =>
   tx(() => {
     const id = insert('orders', ORDER_FIELDS, { vat_rate: Number(getSetting('vat_rate')), ...req.body });
     if (!req.body?.number) run('UPDATE orders SET number = ? WHERE id = ?', 'O-' + String(id).padStart(4, '0'), id);
     saveItems(id, req.body?.items);
+    takeFromStock(id);
     return { id };
   }),
 );
@@ -619,6 +646,7 @@ app.put('/api/orders/:id', async (req: any) =>
   tx(() => {
     update('orders', ORDER_FIELDS, req.params.id, req.body);
     saveItems(Number(req.params.id), req.body?.items);
+    takeFromStock(Number(req.params.id));
     return { ok: true };
   }),
 );
@@ -626,9 +654,12 @@ app.put('/api/orders/:id', async (req: any) =>
 app.post('/api/orders/:id/queue', async (req: any) => {
   const id = Number(req.params.id);
   if (!get('SELECT 1 FROM orders WHERE id = ?', id)) throw fail(404, 'Order not found');
-  const added = tx(() => queueOrder(id, queueFile));
-  run("UPDATE orders SET status = 'accepted' WHERE id = ? AND status = 'quote' AND ? > 0", id, added);
-  return { added };
+  return tx(() => {
+    const r = queueOrder(id, queueFile);
+    run("UPDATE orders SET status = 'accepted' WHERE id = ? AND status = 'quote' AND ? > 0", id, r.added + r.from_stock);
+    syncOrder(id);
+    return r;
+  });
 });
 // The quote or invoice as a PDF file.
 app.get('/api/orders/:id/pdf', async (req: any, reply) => {
@@ -659,40 +690,6 @@ app.get('/api/public/order/:token', async (req: any) => {
     prints: { done: n('done'), printing: n('starting', 'printing'), waiting: n('queued'), progress: jobs.find((j) => j.status === 'printing')?.progress ?? null },
   };
 });
-
-// ---------- Projects: a parts list of files ----------
-// A file with several plates counts as printed once all of its plates are.
-const projectParts = (id: any) =>
-  all(`SELECT f.id, f.version_of, f.name, f.printable, f.plates, f.project_qty, f.thumb IS NOT NULL has_thumb
-    FROM files f WHERE f.project_id = ? AND NOT EXISTS (SELECT 1 FROM files n WHERE COALESCE(n.version_of, n.id) = COALESCE(f.version_of, f.id) AND n.version > f.version) ORDER BY f.name`, id)
-    .map(({ version_of, plates: json, ...f }) => {
-      const plates = platesOf({ plates: json });
-      const counts = all(`SELECT j.plate, SUM(j.status = 'done') done, SUM(j.status IN ('queued', 'starting', 'printing')) waiting
-        FROM jobs j JOIN files v ON v.id = j.file_id WHERE COALESCE(v.version_of, v.id) = ? GROUP BY j.plate`, version_of ?? f.id);
-      const count = (plate: number) => counts.filter((c) => plates.length < 2 || c.plate === plate).reduce((a, c) => ({ done: a.done + c.done, waiting: a.waiting + c.waiting }), { done: 0, waiting: 0 });
-      const each = (plates.length ? plates.map((p) => p.index) : [1]).map((plate) => ({ plate, ...count(plate) }));
-      const printed = Math.min(...each.map((e) => e.done));
-      return {
-        ...f, printed, waiting: Math.min(...each.map((e) => e.done + e.waiting)) - printed,
-        missing: each.map((e) => ({ plate: e.plate, copies: f.project_qty - e.done - e.waiting })),
-        plate_count: plates.length, hours: plates.reduce((a, p) => a + p.prediction_s, 0) / 3600, grams: plates.reduce((a, p) => a + p.weight_g, 0),
-      };
-    });
-app.get('/api/projects/:id', async (req: any) => {
-  const p = get('SELECT * FROM projects WHERE id = ?', req.params.id);
-  if (!p) throw fail(404, 'Project not found');
-  return { ...p, parts: projectParts(p.id) };
-});
-app.post('/api/projects/:id/queue', async (req: any) =>
-  tx(() => {
-    let added = 0;
-    for (const f of projectParts(req.params.id)) {
-      if (!f.printable) continue;
-      added += queueCopies(f.missing, (plate) => queueFile(f.id, { plate }));
-    }
-    return { added };
-  }),
-);
 
 // ---------- Maintenance ----------
 const DEFAULT_TASKS: [string, number | null, number | null][] = [
@@ -853,6 +850,7 @@ if (fs.existsSync(WEB_DIR)) {
   });
 }
 
+moveLibraryToProjects();
 run('DELETE FROM sessions WHERE expires < ?', Date.now());
 loadErrorTexts();
 printers.start();
