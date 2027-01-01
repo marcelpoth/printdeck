@@ -1,4 +1,5 @@
 import { all, get, run, getSetting } from './db.ts';
+import { orderSets, supplyOrder } from './builds.ts';
 import { platesOf } from './plates.ts';
 import { readinessOn, startJob } from './queue.ts';
 
@@ -63,34 +64,37 @@ export function syncOrder(orderId: number | null) {
   if (!orderId) return;
   const order = get('SELECT * FROM orders WHERE id = ?', orderId);
   if (!order || !['accepted', 'in_progress'].includes(order.status)) return;
-  const jobs = all('SELECT status, finished_at FROM jobs WHERE order_id = ? ORDER BY finished_at', orderId);
+  const jobs = all('SELECT status, finished_at, build_id FROM jobs WHERE order_id = ? ORDER BY finished_at', orderId);
   const count = (...s: string[]) => jobs.filter((j) => s.includes(j.status)).length;
   const waiting = count('queued', 'starting', 'printing');
   const done = count('done');
-  // What the order asks for: every plate of its items that have a file, else every print linked to it.
+  // What the order asks for: its complete products, and every plate of its items that have a file, else every print linked to it.
+  const sets = orderSets(orderId);
   const wanted = all('SELECT i.qty, i.plate, f.plates FROM order_items i JOIN files f ON f.id = i.file_id WHERE i.order_id = ?', orderId)
-    .reduce((n, i) => n + i.qty * (i.plate ? 1 : platesOf(i).length || 1), 0) || done + waiting;
+    .reduce((n, i) => n + i.qty * (i.plate ? 1 : platesOf(i).length || 1), 0);
+  const loose = jobs.filter((j) => j.build_id == null && j.status === 'done').length;
+  const enough = sets.every((s) => s.ready >= s.qty) && (wanted ? loose >= wanted : sets.length > 0 || done > 0);
   const lastFinished = jobs.filter((j) => j.finished_at).pop();
   let status = order.status;
-  if (!waiting && done > 0 && done >= wanted && lastFinished?.status === 'done') status = 'done';
+  if (!waiting && enough && (sets.length > 0 || lastFinished?.status === 'done')) status = 'done';
   else if (count('starting', 'printing', 'done', 'failed') > 0) status = 'in_progress';
   if (status !== order.status) run('UPDATE orders SET status = ? WHERE id = ?', status, orderId);
 }
 
-/** Adds an order's items that have a file to the queue: for each plate, as many copies as are still missing. */
-export function queueOrder(orderId: number, queue: (fileId: number, extra: any) => number): number {
-  let added = 0;
+/** Gets what an order still needs: complete products from stock or as builds, and for items with a file the missing copies of each plate. */
+export function queueOrder(orderId: number, queue: (fileId: number, extra: any) => number): { added: number; from_stock: number } {
+  let { added, from_stock } = supplyOrder(orderId);
   for (const item of all('SELECT * FROM order_items WHERE order_id = ? AND file_id IS NOT NULL', orderId)) {
     const file = get('SELECT printable, plates FROM files WHERE id = ?', item.file_id);
     if (!file?.printable) continue;
     const indexes = platesOf(file).map((p) => p.index);
     const missing = (item.plate ? [item.plate] : indexes).map((plate) => {
-      const have = get("SELECT COUNT(*) n FROM jobs WHERE order_id = ? AND file_id = ? AND (plate = ? OR ?) AND status NOT IN ('failed', 'cancelled')", orderId, item.file_id, plate, indexes.length < 2).n;
+      const have = get("SELECT COUNT(*) n FROM jobs WHERE order_id = ? AND build_id IS NULL AND file_id = ? AND (plate = ? OR ?) AND status NOT IN ('failed', 'cancelled')", orderId, item.file_id, plate, indexes.length < 2).n;
       return { plate, copies: Math.round(item.qty) - have };
     });
     added += queueCopies(missing, (plate) => queue(item.file_id, { order_id: orderId, plate }));
   }
-  return added;
+  return { added, from_stock };
 }
 
 /** Queues the missing copies of each plate, one complete set after the other. Returns how many prints were added. */
@@ -109,7 +113,8 @@ export function search(q: string) {
   add('Printer', all('SELECT id, name, model FROM printers WHERE name LIKE ? OR model LIKE ? LIMIT 5', like, like), (r) => [r.name, r.model, `#/printers/${r.id}`]);
   add('Spool', all("SELECT * FROM spools WHERE archived = 0 AND (COALESCE(brand,'') || ' ' || material || ' ' || COALESCE(name,'') || ' ' || COALESCE(color_name,'') || ' ' || COALESCE(location,'')) LIKE ? ORDER BY id DESC LIMIT 6", like),
     (r) => [[r.brand, r.name || r.material, r.color_name].filter(Boolean).join(' '), `${Math.round(r.remaining_g)} g left${r.location ? ' · ' + r.location : ''}`, `#/filament/spool/${r.id}`]);
-  add('File', all("SELECT id, name, kind FROM files WHERE name LIKE ? OR tags LIKE ? ORDER BY id DESC LIMIT 6", like, like), (r) => [r.name, r.kind.toUpperCase(), `#/library/${r.id}`]);
+  add('Project', all("SELECT id, name, category, tags FROM projects WHERE (name || ' ' || COALESCE(category, '') || ' ' || COALESCE(tags, '') || ' ' || COALESCE(description, '')) LIKE ? ORDER BY name LIKE ? DESC, id DESC LIMIT 8", like, like), (r) => [r.name, [r.category, r.tags].filter(Boolean).join(' · '), `#/library/project/${r.id}`]);
+  add('File', all("SELECT f.id, f.name, f.kind, f.project_id, p.name project FROM files f JOIN projects p ON p.id = f.project_id WHERE f.is_current = 1 AND f.name LIKE ? ORDER BY f.id DESC LIMIT 6", like), (r) => [r.name, `${r.kind.toUpperCase()} · ${r.project}`, `#/library/project/${r.project_id}`]);
   add('Print', all("SELECT j.id, j.name, j.status, p.name printer FROM jobs j LEFT JOIN printers p ON p.id = j.printer_id WHERE j.name LIKE ? ORDER BY j.id DESC LIMIT 6", like), (r) => [r.name, [r.status, r.printer].filter(Boolean).join(' · '), `#/prints/job/${r.id}`]);
   add('Order', all("SELECT o.id, o.number, o.title, c.name customer FROM orders o LEFT JOIN customers c ON c.id = o.customer_id WHERE o.title LIKE ? OR o.number LIKE ? OR c.name LIKE ? ORDER BY o.id DESC LIMIT 6", like, like, like),
     (r) => [`${r.number} ${r.title}`, r.customer, `#/orders/${r.id}`]);

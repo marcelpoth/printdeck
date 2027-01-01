@@ -4,29 +4,26 @@ import { Badge, Empty, Fields, Modal, PageHead, Ring, Status, STATUS_LABEL, Swat
 
 // ---------- Quote calculator ----------
 export function QuoteTab({ onCreated }: { onCreated: (id: number) => void }) {
-  const { data: files } = useData<any[]>('/files', []);
+  const { data: sets, loaded } = useData<any[]>('/sets', []);
   const { data: printers } = useData<any[]>('/printers', []);
   const { data: customers } = useData<any[]>('/customers', []);
   const { data: settings } = useData<any>('/settings', {});
-  const printable = files.filter((f) => f.printable);
+  const printable = sets.filter((s) => !s.problem);
   const [v, setV] = useState<any>({ copies: 1, labour_min: 0 });
   const [q, setQ] = useState<any>(null);
-  const file = printable.find((f) => f.id === Number(v.file_id));
-  const plate = file?.plates.some((p: any) => p.index === Number(v.plate)) ? Number(v.plate) : null;
   useEffect(() => {
-    if (!v.file_id) return setQ(null);
+    if (!v.set_id) return setQ(null);
     let stale = false;
-    post('/quote', { ...v, plate }).then((r) => !stale && setQ(r)).catch(() => !stale && setQ(null));
+    post('/quote', v).then((r) => !stale && setQ(r)).catch(() => !stale && setQ(null));
     return () => { stale = true; };
-  }, [JSON.stringify(v), plate]);
-  if (!printable.length) return <Empty>Upload a sliced <code>.gcode.3mf</code> file to the Library first. The price is worked out from the slicer’s time and filament figures.</Empty>;
+  }, [JSON.stringify(v)]);
+  if (loaded && !printable.length) return <Empty>Upload a sliced <code>.gcode.3mf</code> file to the Library first. The price is worked out from the slicer’s time and filament figures.</Empty>;
   return (
     <div className="grid two">
       <section className="panel">
         <h3>What to print</h3>
         <Fields values={v} onChange={setV} fields={[
-          { key: 'file_id', label: 'Sliced file', type: 'select', full: true, options: printable.map((f) => ({ value: f.id, label: f.name })) },
-          ...(file && file.plates.length > 1 ? [{ key: 'plate', label: 'Plates', type: 'select' as const, required: true, options: [{ value: '', label: `All ${file.plates.length} plates` }, ...file.plates.map((p: any) => ({ value: p.index, label: `Only plate ${p.index}` }))] }] : []),
+          { key: 'set_id', label: 'Complete print', type: 'select', full: true, options: printable.map((s) => ({ value: s.id, label: s.label })), hint: 'All its plates and bought parts are counted.' },
           { key: 'copies', label: 'Copies', type: 'number', step: '1' },
           { key: 'printer_id', label: 'Printer', type: 'select', options: printers.map((p) => ({ value: p.id, label: p.name })), hint: 'Sets the power and machine rate.' },
           { key: 'labour_min', label: 'Your time (minutes)', type: 'number', step: '1', hint: Number(settings.labour_rate) > 0 ? `Charged at ${money(Number(settings.labour_rate))} per hour.` : 'Set an hourly rate under Settings → Costs to charge for it.' },
@@ -36,23 +33,25 @@ export function QuoteTab({ onCreated }: { onCreated: (id: number) => void }) {
       </section>
       <section className="panel">
         <h3>Price</h3>
-        {!q ? <p className="muted">Choose a file to see the price.</p> : (
+        {!q ? <p className="muted">Choose what to print to see the price.</p> : (
           <>
             <div className="pc-body"><div className="grow"><span className="overline">Price excluding VAT</span><br /><b className="big-num">{money(q.price)}</b><br /><span className="muted">{money(q.unit_price)} each · {dur(q.hours * 3600)} · {grams(q.grams)}</span></div></div>
             <dl className="facts totals">
               <dt>Filament</dt><dd>{money(q.filament)}</dd>
               <dt>Electricity</dt><dd>{money(q.energy)}</dd>
               <dt>Machine time</dt><dd>{money(q.machine)}</dd>
+              {q.parts > 0 && <><dt>Bought parts</dt><dd>{money(q.parts)}</dd></>}
               <dt>Your time</dt><dd>{money(q.labour)}</dd>
               <dt><b>Cost</b></dt><dd><b>{money(q.cost)}</b></dd>
               <dt>Markup {q.markup_pct}%</dt><dd>{money(q.price - q.cost)}</dd>
               <dt>VAT {settings.vat_rate}%</dt><dd>{money((q.price * Number(settings.vat_rate || 0)) / 100)}</dd>
               <dt><b>Total including VAT</b></dt><dd><b>{money(q.price * (1 + Number(settings.vat_rate || 0) / 100))}</b></dd>
             </dl>
-            <div>{q.filaments.map((f: any, i: number) => <span key={i} className="chip"><Swatch color={f.color} /> {f.type} {grams(f.grams * q.copies)}</span>)}</div>
+            {q.list_price != null && <p className="muted">The selling price set on the project is {money(q.list_price)} each.</p>}
+            <div>{q.filaments.map((f: any, i: number) => <span key={i} className="chip"><Swatch color={f.color} /> {f.type} {grams(f.grams)}</span>)}</div>
             <footer><span className="spacer" />
               <button className="primary" onClick={() => attempt(async () => {
-                const r = await post('/orders', { title: q.name, status: 'quote', customer_id: v.customer_id || null, items: [{ description: q.name, qty: q.copies, unit_price: Math.round(q.unit_price * 100) / 100, file_id: q.file_id, plate: q.plate }] });
+                const r = await post('/orders', { title: q.name, status: 'quote', customer_id: v.customer_id || null, items: [{ description: q.name, qty: q.copies, unit_price: Math.round(q.unit_price * 100) / 100, set_id: q.set_id }] });
                 notify('Quote created.');
                 onCreated(r.id);
               })}>Create quote</button>
@@ -153,50 +152,6 @@ export function OrderExtras({ order, onChange }: { order: any; onChange: (patch:
       </div>
       {link && <p className="muted"><code>{link}</code><br />Shows the status and the items, never prices. The customer must be able to reach this address.</p>}
     </div>
-  );
-}
-
-// ---------- Project: a parts list ----------
-export function ProjectPage({ id }: { id: number }) {
-  const { data: p, reload } = useData<any>(`/projects/${id}`, null);
-  if (!p) return <PageHead title="Project" />;
-  const need = (f: any) => Math.max(0, f.project_qty - f.printed);
-  const total = p.parts.reduce((a: number, f: any) => a + f.project_qty, 0);
-  const done = p.parts.reduce((a: number, f: any) => a + Math.min(f.printed, f.project_qty), 0);
-  const hoursLeft = p.parts.reduce((a: number, f: any) => a + need(f) * f.hours, 0);
-  const gramsLeft = p.parts.reduce((a: number, f: any) => a + need(f) * f.grams, 0);
-  const missing = p.parts.some((f: any) => f.printable && f.printed + f.waiting < f.project_qty);
-  return (
-    <>
-      <PageHead title={p.name}>
-        <button className="primary" disabled={!missing} onClick={() => attempt(() => post(`/projects/${id}/queue`).then((r) => { notify(`${r.added} print${r.added === 1 ? '' : 's'} added to the queue.`); reload(); }))}>Queue what is missing</button>
-      </PageHead>
-      <p className="muted crumbs"><a href="#/library">Library</a> / Project</p>
-      <div className="tiles">
-        <div className="tile"><span>Parts printed</span><b>{done} of {total}</b><small>{total ? Math.round((done / total) * 100) : 0}% complete</small></div>
-        <div className="tile"><span>Print time left</span><b>{dur(hoursLeft * 3600)}</b><small>from the slicer</small></div>
-        <div className="tile"><span>Filament left to use</span><b>{grams(gramsLeft)}</b><small>from the slicer</small></div>
-      </div>
-      {!p.parts.length ? <Empty>No files in this project yet. Open a file in the Library and choose this project.</Empty> : (
-        <div className="table-wrap">
-          <table>
-            <thead><tr><th>Part</th><th className="num">Needed</th><th className="num">Printed</th><th className="num">In queue</th><th className="num">Time each</th><th className="num">Filament each</th><th>Status</th></tr></thead>
-            <tbody>
-              {p.parts.map((f: any) => (
-                <tr key={f.id}>
-                  <td><a href={`#/library/${f.id}`}><b>{f.name}</b></a>{f.plate_count > 1 && <small className="muted"> · {f.plate_count} plates</small>}</td>
-                  <td className="num"><input type="number" min="0" step="1" defaultValue={f.project_qty} aria-label={`Needed of ${f.name}`} style={{ width: 72 }}
-                    onBlur={(e) => Number(e.target.value) !== f.project_qty && attempt(() => put(`/files/${f.id}`, { project_qty: Number(e.target.value) || 0 }).then(reload))} /></td>
-                  <td className="num">{f.printed}</td><td className="num">{f.waiting}</td>
-                  <td className="num">{f.hours ? dur(f.hours * 3600) : '–'}</td><td className="num">{f.grams ? grams(f.grams) : '–'}</td>
-                  <td>{f.printed >= f.project_qty ? <Badge kind="ok">Done</Badge> : !f.printable ? <Badge kind="muted">Not sliced</Badge> : f.waiting ? <Badge kind="info">Queued</Badge> : <Badge kind="warn">{need(f)} to print</Badge>}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </>
   );
 }
 

@@ -5,7 +5,7 @@ Self-hosted 3D print management for Bambu Lab printers. One Docker container, ma
 - **Printers**: live status, temperatures, progress, camera and AMS slots over your LAN. Pause, resume, stop, light and speed.
 - **Filament**: spool stock with price and remaining weight, linked to AMS slots, deducted automatically after each print.
 - **Prints**: every print is logged with duration, filament and cost. A queue of sliced files you start from the app.
-- **Library**: STL, 3MF, STEP and G-code files with thumbnails, a 3D preview for STL, tags and projects.
+- **Library**: a list of projects. Each holds its files with all their versions, photos, notes and to-dos, and says what makes one complete product.
 - **To-dos**: a checklist per model (print, check the fit, photograph, publish) with due dates, added by hand or from a batch file.
 - **Costs and orders**: filament, electricity and machine cost per print. Customers, quotes and orders with margin.
 - **Maintenance**: schedules by print hours or days, a maintenance log, and spare parts stock.
@@ -17,7 +17,7 @@ Self-hosted 3D print management for Bambu Lab printers. One Docker container, ma
 - **Orders to queue**: choose a file per order item and queue everything the order needs in one step; the order follows its prints to "in progress" and "done".
 - **Which spool to fetch**: when a queued print lacks filament, the queue says which spool to load and where it is stored.
 - **Search everything** with Ctrl+K, and a phone layout that can be added to the home screen.
-- **Several plates**: tick the plates of a sliced file to print and queue them in one step, each as its own print. Orders, projects and the price calculator count every plate of a file.
+- **Several plates**: tick the plates of a sliced file to print and queue them in one step, each as its own print. Orders and the price calculator count every plate that a product needs.
 - **Choose the filament**: pick a spool in stock, or a loaded slot, when you add a print to the queue or while it waits there. The print then only starts by itself with that filament. Without a choice, the closest match is used.
 - **Smart queue**: each queued print shows whether it can start now: printer free, right filament loaded, enough left on the spool.
 - **Scheduled starts**: start a queued print by itself at a set time. It is skipped, with a notification, if the printer is busy or offline, the filament is wrong, or another print has run on the printer since you scheduled it.
@@ -43,10 +43,17 @@ It talks to the printers directly (MQTT, FTPS and the camera stream). It does no
 - **Quotes and invoices**: download a PDF with your name, logo (PNG or JPEG) and payment details, or print the page.
 - **Customer status link**: a page a customer can open without signing in, showing the order's status and items, never prices.
 - **Measured electricity**: read a Shelly or Tasmota plug at the start and end of each print.
-- **File versions and projects**: upload new versions of a file, and give a project a parts list with quantities, progress and "Queue what is missing".
+- **File versions**: a file with a known name (uploaded, or saved to the inbox folder) becomes a new version, with a note on what changed. You can go back to an earlier version at any time.
+- **Complete prints**: name the plates, from one or several files, and the bought parts that make one product ("Full kit", "Spare ring"), with how many of each and how many pieces a plate makes.
+- **Builds**: "Print complete" queues every plate for the number you want and follows them together. If a plate fails, only that plate is missing. A build keeps the file versions it started with.
+- **Stock**: a finished build adds its products to the stock and takes the bought parts out of the parts stock. Orders use what is in stock first, and a delivered order takes its products out.
+- **Real cost**: what a finished product cost, failed prints and bought parts included, next to its selling price.
+- **Finding things**: the library can be searched, filtered, grouped and sorted by category, status, tag, filament, print time, cost, price, margin, stock, failure rate and more, and you choose the columns. Prints, orders, customers and to-dos have a search box too.
 - **Automatic backups**: a nightly copy of the database (and optionally the model files) to `/data/backups`, or to another dataset mounted at the path in `BACKUP_DIR`.
 - **Home Assistant**: printer status, progress, time left and temperatures over MQTT, found by Home Assistant's MQTT discovery.
 - **Several users**: extra sign-ins with a user name; viewers can look but not change anything.
+
+**Upgrading from a version without projects for every file**: the first start moves the library into projects. Files that are in a project stay there, the rest are put together by name, and files with the same name become versions. A copy of the database from before is kept as `printdeck-before-projects.db` in the backup folder.
 
 ## Install on TrueNAS SCALE
 

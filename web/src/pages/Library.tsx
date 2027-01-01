@@ -1,172 +1,184 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import { useData, api, post, put, del, attempt, notify, bytes, day, dur, grams } from '../api';
-import { Badge, Empty, Fields, Modal, PageHead, Swatch } from '../ui';
-import { FilamentPicker, mergeFilaments, PlatePicker } from './Plates';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
+import { useData, useStored, api, post, attempt, notify, day, dur, grams, money } from '../api';
+import { Badge, Empty, FormModal, PageHead, Swatch } from '../ui';
+import { PROJECT_FIELDS, STAGE_KIND, STAGE_LABEL } from './projectFields';
 
-const StlViewer = lazy(() => import('./StlViewer'));
-
-function upload(files: FileList | File[], projectId: string, done: () => void, setBusy: (b: boolean) => void) {
-  if (!files.length) return;
+/** Uploads files, to one project or to wherever their names fit, and says what became of them. */
+export async function uploadFiles(files: FileList | File[], projectId?: number): Promise<any[] | null> {
+  if (!files.length) return null;
   const form = new FormData();
-  if (projectId) form.append('project_id', projectId);
+  if (projectId) form.append('project_id', String(projectId));
   for (const f of files) form.append('file', f);
-  setBusy(true);
-  attempt(() => api('/files', { method: 'POST', body: form }), `Uploaded ${files.length} file${files.length === 1 ? '' : 's'}.`).then(() => {
-    setBusy(false);
-    done();
+  let added: any[] | null = null;
+  await attempt(async () => {
+    added = (await api('/files', { method: 'POST', body: form })).added as any[];
+    notify(added.length === 1
+      ? added[0].known ? `${added[0].name} is already in the library.` : added[0].version > 1 ? `${added[0].name} was added as version ${added[0].version}.` : `${added[0].name} was added.`
+      : `${added.length} files uploaded.`);
   });
+  return added;
 }
 
-function FileModal({ file, files, projects, onClose, reload }: { file: any; files: any[]; projects: any[]; onClose: () => void; reload: () => void }) {
-  const root = file.version_of ?? file.id;
-  const versions = files.filter((x) => (x.version_of ?? x.id) === root).sort((a, b) => b.version - a.version);
-  const { data: printers } = useData<any[]>('/printers', []);
-  const { data: orders } = useData<any[]>('/orders', []);
-  const [v, setV] = useState<any>(file);
-  const [q, setQ] = useState<any>({ copies: 1 });
-  const [plates, setPlates] = useState<number[]>(file.plates.map((p: any) => p.index));
-  const [choice, setChoice] = useState<any>({});
-  const filaments = mergeFilaments(file.plates.filter((p: any) => plates.includes(p.index)));
-  const copies = Math.min(Math.max(Math.floor(Number(q.copies)) || 1, 1), 50);
-  const prints = plates.length * copies;
-  const queue = () => attempt(async () => {
-    const r = await post('/jobs', { ...q, copies, plates, file_id: file.id, filament_choice: choice });
-    notify(r.ids.length === 1 ? 'Added to the queue.' : `${r.ids.length} prints added to the queue.`);
-  });
-  const save = () => attempt(() => put(`/files/${file.id}`, v).then(reload), 'Saved.');
-  return (
-    <Modal title={file.name} onClose={onClose} wide>
-      <div className="grid two">
-        <div>
-          {file.kind === 'stl' ? <Suspense fallback={<div className="viewer" />}><StlViewer url={`/api/files/${file.id}/download`} /></Suspense>
-            : file.thumb ? <img className="preview" src={`/api/files/${file.id}/thumb`} alt="" /> : <div className="viewer"><span className="muted">No preview for this file type</span></div>}
-          <p className="muted">{file.kind.toUpperCase()} · {bytes(file.size)} · added {day(file.created_at)}</p>
-          {file.plates.map((p: any) => (
-            <div key={p.index} className="plate">
-              <b>Plate {p.index}</b> <span className="muted">{dur(p.prediction_s)} · {grams(p.weight_g)}</span>
-              <div>{p.filaments.map((f: any) => <span key={f.id} className="chip"><Swatch color={f.color} /> {f.type} {grams(f.used_g)}</span>)}</div>
-            </div>
-          ))}
-        </div>
-        <div>
-          <Fields values={v} onChange={setV} fields={[
-            { key: 'name', label: 'Name', required: true, full: true },
-            { key: 'project_id', label: 'Project', type: 'select', options: projects.map((p) => ({ value: p.id, label: p.name })), full: true },
-            ...(v.project_id ? [{ key: 'project_qty', label: 'Needed for the project', type: 'number' as const, step: '1' }] : []),
-            { key: 'tags', label: 'Tags', placeholder: 'functional, gift', hint: 'Separate tags with commas.', full: true },
-            { key: 'notes', label: 'Notes', type: 'textarea' },
-          ]} />
-          <footer>
-            <button className="danger ghost" onClick={() => confirm('Delete this file from the library?') && attempt(() => del(`/files/${file.id}`).then(reload)).then((ok) => ok && onClose())}>Delete</button>
-            <span className="spacer" />
-            <a className="button ghost" href={`/api/files/${file.id}/download`}>Download</a>
-            <button className="primary" onClick={save}>Save</button>
-          </footer>
-          <div className="subpanel">
-            <h4>Versions</h4>
-            <ul className="list">
-              {versions.map((x) => (
-                <li key={x.id}><span className="grow">{x.id === file.id ? <b>Version {x.version}</b> : <a href={`#/library/${x.id}`} onClick={onClose}>Version {x.version}</a>} <small className="muted">· {day(x.created_at)} · printed {x.printed}×</small></span>{x.id === versions[0].id && <Badge kind="ok">Latest</Badge>}</li>
-              ))}
-            </ul>
-            <label className="button small">Upload a new version<input type="file" hidden onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (!f) return;
-              const form = new FormData();
-              form.append('file', f);
-              attempt(() => api(`/files/${file.id}/version`, { method: 'POST', body: form }).then(reload), 'New version added.').then((ok) => ok && onClose());
-            }} /></label>
-          </div>
-          {file.printable ? (
-            <div className="subpanel">
-              <h4>Add to print queue</h4>
-              {file.plates.length > 1 && <PlatePicker file={file} value={plates} onChange={setPlates} />}
-              <Fields values={q} onChange={setQ} fields={[
-                { key: 'copies', label: file.plates.length > 1 ? 'Copies of each plate' : 'Copies', type: 'number', step: '1' },
-                { key: 'printer_id', label: 'Printer', type: 'select', options: printers.map((p) => ({ value: p.id, label: p.name })) },
-                { key: 'order_id', label: 'Order', type: 'select', options: orders.map((o) => ({ value: o.id, label: `${o.number} ${o.title}` })) },
-              ]} />
-              {filaments.length > 0 && <><h4>Filament</h4><FilamentPicker filaments={filaments} value={choice} onChange={setChoice} printerId={Number(q.printer_id) || null} copies={copies} /></>}
-              <footer><span className="spacer" /><button disabled={!plates.length} onClick={queue}>{prints > 1 ? `Add ${prints} prints to queue` : 'Add to queue'}</button></footer>
-            </div>
-          ) : (
-            <p className="muted subpanel">To print this from PrintDeck, slice it in Bambu Studio or OrcaSlicer and upload the exported <code>.gcode.3mf</code> (File → Export → Export plate sliced file).</p>
-          )}
-        </div>
-      </div>
-    </Modal>
-  );
-}
+const words = (tags?: string | null) => String(tags ?? '').split(',').map((t) => t.trim()).filter(Boolean);
+const failRate = (p: any) => (p.finished ? p.failed / p.finished : null);
+const materials = (p: any): string[] => [...new Set<string>(p.filaments.map((f: any) => f.type).filter(Boolean))];
 
-function ProjectsModal({ projects, onClose, reload }: { projects: any[]; onClose: () => void; reload: () => void }) {
-  const [name, setName] = useState('');
-  return (
-    <Modal title="Projects" onClose={onClose}>
-      <ul className="list">
-        {projects.map((p) => (
-          <li key={p.id}>
-            <span className="grow"><a href={`#/library/project/${p.id}`} onClick={onClose}>{p.name}</a> <small className="muted">· {p.file_count} files</small></span>
-            <button className="ghost small" onClick={() => { const n = prompt('Project name', p.name); if (n) attempt(() => put(`/projects/${p.id}`, { name: n }).then(reload)); }}>Rename</button>
-            <button className="ghost small danger" onClick={() => confirm(`Delete project “${p.name}”? Its files stay in the library.`) && attempt(() => del(`/projects/${p.id}`).then(reload))}>Delete</button>
-          </li>
-        ))}
-        {!projects.length && <li className="muted">No projects yet.</li>}
-      </ul>
-      <form className="row" onSubmit={(e) => { e.preventDefault(); if (name.trim()) attempt(() => post('/projects', { name: name.trim() }).then(reload)).then(() => setName('')); }}>
-        <input className="grow" value={name} onChange={(e) => setName(e.target.value)} placeholder="New project name" aria-label="New project name" />
-        <button className="primary">Add</button>
-      </form>
-    </Modal>
-  );
-}
+interface Column { key: string; label: string; num?: boolean; value: (p: any) => string | number | null; show: (p: any) => ReactNode; first?: 'desc' }
+const COLUMNS: Column[] = [
+  { key: 'category', label: 'Category', value: (p) => p.category, show: (p) => p.category },
+  { key: 'stage', label: 'Status', value: (p) => (p.stage ? Object.keys(STAGE_LABEL).indexOf(p.stage) : null), show: (p) => p.stage && <Badge kind={STAGE_KIND[p.stage]}>{STAGE_LABEL[p.stage]}</Badge> },
+  { key: 'tags', label: 'Tags', value: (p) => p.tags, show: (p) => p.tags && <span className="muted">{words(p.tags).join(', ')}</span> },
+  { key: 'material', label: 'Filament type', value: (p) => materials(p).join(', ') || null, show: (p) => p.filaments.length > 0 && <span className="materials">{p.filaments.slice(0, 4).map((f: any, i: number) => <Swatch key={i} color={f.color} />)} {materials(p).join(', ')}</span> },
+  { key: 'hours', label: 'Print time', num: true, value: (p) => p.hours || null, show: (p) => p.hours > 0 && dur(p.hours * 3600) },
+  { key: 'grams', label: 'Filament', num: true, value: (p) => p.grams || null, show: (p) => p.grams > 0 && grams(p.grams) },
+  { key: 'plates', label: 'Plates', num: true, value: (p) => p.plates || null, show: (p) => p.plates || null },
+  { key: 'cost', label: 'Cost', num: true, value: (p) => p.real_cost ?? (p.estimated_cost || null), show: (p) => (p.real_cost != null ? money(p.real_cost) : p.estimated_cost > 0 ? <span className="muted" title="Estimated from the slicer’s figures">~{money(p.estimated_cost)}</span> : null) },
+  { key: 'price', label: 'Price', num: true, value: (p) => p.price, show: (p) => p.price != null && money(p.price) },
+  { key: 'margin', label: 'Margin', num: true, value: (p) => p.margin, show: (p) => p.margin != null && <span className={p.margin < 0 ? 'bad-text' : ''}>{money(p.margin)}</span> },
+  { key: 'stock', label: 'In stock', num: true, first: 'desc', value: (p) => p.stock, show: (p) => p.stock || <span className="muted">0</span> },
+  { key: 'location', label: 'Stored in', value: (p) => p.location, show: (p) => p.location },
+  { key: 'prints', label: 'Plates printed', num: true, first: 'desc', value: (p) => p.prints, show: (p) => p.prints || <span className="muted">0</span> },
+  { key: 'failures', label: 'Failure rate', num: true, first: 'desc', value: failRate, show: (p) => p.finished > 0 && `${Math.round(failRate(p)! * 100)}%` },
+  { key: 'last_printed', label: 'Last printed', first: 'desc', value: (p) => p.last_printed, show: (p) => day(p.last_printed) },
+  { key: 'files', label: 'Files', num: true, value: (p) => p.file_count, show: (p) => p.file_count },
+  { key: 'version', label: 'Version', num: true, value: (p) => p.version || null, show: (p) => p.version > 0 && `v${p.version}` },
+  { key: 'licence', label: 'Licence', value: (p) => p.licence, show: (p) => p.licence },
+  { key: 'updated_at', label: 'Files changed', first: 'desc', value: (p) => p.updated_at, show: (p) => day(p.updated_at) },
+  { key: 'created_at', label: 'Added', first: 'desc', value: (p) => p.created_at, show: (p) => day(p.created_at) },
+];
+const DEFAULT_COLUMNS = ['category', 'stage', 'material', 'hours', 'cost', 'price', 'stock', 'last_printed'];
+
+const QUICK: [string, string, (p: any) => boolean][] = [
+  ['all', 'All', () => true],
+  ['printable', 'Ready to print', (p) => p.printable],
+  ['building', 'Being made', (p) => !!p.building],
+  ['stock', 'In stock', (p) => p.stock > 0],
+  ['unsliced', 'Not sliced', (p) => !p.printable],
+  ['never', 'Never printed', (p) => !p.last_printed],
+];
+const GROUPS: Record<string, [string, (p: any) => string]> = {
+  category: ['category', (p) => p.category || 'No category'],
+  stage: ['status', (p) => STAGE_LABEL[p.stage] ?? 'No status'],
+  material: ['filament type', (p) => materials(p).join(', ') || 'Not sliced'],
+};
+const START = { q: '', quick: 'all', category: '', stage: '', material: '', tag: '' };
 
 export function Library({ id }: { id?: number }) {
-  const { data: files, reload, loaded } = useData<any[]>('/files', []);
-  const { data: projects, reload: reloadProjects } = useData<any[]>('/projects', []);
-  const [open, setOpen] = useState<any>(null);
-  const [q, setQ] = useState('');
-  const [project, setProject] = useState('');
+  const { data: projects, reload, loaded } = useData<any[]>('/projects', []);
+  const [f, setF] = useStored('pd-library-filter', START, sessionStorage);
+  const [view, setView] = useStored('pd-library-view', { sort: 'updated_at', desc: true, group: '', columns: DEFAULT_COLUMNS });
+  const [adding, setAdding] = useState(false);
+  const [choosing, setChoosing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [drag, setDrag] = useState(false);
-  const [manage, setManage] = useState(false);
   const input = useRef<HTMLInputElement>(null);
-  const both = () => { reload(); reloadProjects(); };
-  // Opened from search: show that file.
+  // Links to a file lead to its project.
   useEffect(() => {
-    const f = id ? files.find((x) => x.id === id) : null;
-    if (f) setOpen(f);
-  }, [id, files.length]);
-  // Older versions of a file are reached from the newest one.
-  const latest = files.filter((f) => !files.some((n) => (n.version_of ?? n.id) === (f.version_of ?? f.id) && n.version > f.version));
-  const shown = latest.filter((f) => (!project || String(f.project_id) === project) && `${f.name} ${f.tags} ${f.project_name ?? ''}`.toLowerCase().includes(q.toLowerCase()));
+    if (id) api('/files').then((files: any[]) => { const file = files.find((x) => x.id === id); location.replace(file ? `#/library/project/${file.project_id}` : '#/library'); }).catch(() => {});
+  }, [id]);
+  const upload = async (files: FileList | File[]) => {
+    setBusy(true);
+    const added = await uploadFiles(files);
+    setBusy(false);
+    const into = [...new Set((added ?? []).map((a) => a.project_id))];
+    if (into.length === 1) location.hash = `#/library/project/${into[0]}`;
+    else reload();
+  };
+  const list = (get: (p: any) => string[]) => [...new Set(projects.flatMap(get))].sort((a, b) => a.localeCompare(b));
+  const options = useMemo(() => ({ category: list((p) => (p.category ? [p.category] : [])), material: list(materials), tag: list((p) => words(p.tags)) }), [projects]);
+
+  const found = projects.filter((p) => {
+    const text = [p.name, p.category, p.tags, p.description, p.location, p.licence, STAGE_LABEL[p.stage], ...p.file_names, ...materials(p)].join(' ').toLowerCase();
+    return f.q.toLowerCase().split(/\s+/).every((w: string) => text.includes(w))
+      && (!f.category || p.category === f.category) && (!f.stage || p.stage === f.stage)
+      && (!f.material || materials(p).includes(f.material)) && (!f.tag || words(p.tags).some((t) => t.toLowerCase() === f.tag.toLowerCase()));
+  });
+  const quick = QUICK.find(([k]) => k === f.quick) ?? QUICK[0];
+  const column = COLUMNS.find((c) => c.key === view.sort);
+  const value = column?.value ?? ((p: any) => p.name);
+  const shown = found.filter(quick[2]).sort((a, b) => {
+    const [x, y] = [value(a), value(b)];
+    // Projects without a value come last, whichever way the list is sorted.
+    if (x == null || x === '' || y == null || y === '') return Number(x == null || x === '') - Number(y == null || y === '') || a.name.localeCompare(b.name);
+    const d = typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true });
+    return (view.desc ? -d : d) || a.name.localeCompare(b.name);
+  });
+  const columns = COLUMNS.filter((c) => view.columns.includes(c.key));
+  const group = GROUPS[view.group];
+  const groups: [string, any[]][] = group ? [...new Set(shown.map(group[1]))].sort().map((g) => [g, shown.filter((p) => group[1](p) === g)]) : [['', shown]];
+  const sortBy = (key: string, first?: string) => setView({ ...view, sort: key, desc: view.sort === key ? !view.desc : first === 'desc' });
+  const head = (key: string, label: string, num?: boolean, first?: string) => (
+    <th key={key} className={num ? 'num' : ''} aria-sort={view.sort === key ? (view.desc ? 'descending' : 'ascending') : undefined}>
+      <button className="sort" onClick={() => sortBy(key, first)}>{label}{view.sort === key ? (view.desc ? ' ↓' : ' ↑') : ''}</button>
+    </th>
+  );
+  const filtered = JSON.stringify(f) !== JSON.stringify(START);
+  const select = (key: 'category' | 'material' | 'tag', label: string) => options[key].length > 0 && (
+    <select value={f[key]} onChange={(e) => setF({ ...f, [key]: e.target.value })} aria-label={label}>
+      <option value="">{label}</option>{options[key].map((o) => <option key={o}>{o}</option>)}
+    </select>
+  );
   return (
     <div className={drag ? 'dropping' : ''}
       onDragOver={(e) => { e.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)}
-      onDrop={(e) => { e.preventDefault(); setDrag(false); upload(e.dataTransfer.files, project, both, setBusy); }}>
+      onDrop={(e) => { e.preventDefault(); setDrag(false); upload(e.dataTransfer.files); }}>
       <PageHead title="Library">
-        <input type="search" placeholder="Search name or tag" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search files" />
-        <select value={project} onChange={(e) => setProject(e.target.value)} aria-label="Project">
-          <option value="">All projects</option>
-          {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-        </select>
-        {project && <a className="button" href={`#/library/project/${project}`}>Parts list</a>}
-        <button className="ghost" onClick={() => setManage(true)}>Projects</button>
+        <button onClick={() => setAdding(true)}>New project</button>
         <button className="primary" disabled={busy} onClick={() => input.current?.click()}>{busy ? 'Uploading…' : 'Upload files'}</button>
-        <input ref={input} type="file" multiple hidden accept=".3mf,.stl,.step,.stp,.obj,.gcode,.scad,.f3d,*/*" onChange={(e) => { upload(e.target.files ?? [], project, both, setBusy); e.target.value = ''; }} />
+        <input ref={input} type="file" multiple hidden onChange={(e) => { upload([...(e.target.files ?? [])]); e.target.value = ''; }} />
       </PageHead>
-      {loaded && !files.length && <Empty>Drop files here or use “Upload files”. Sliced <code>.3mf</code> files can be sent to the print queue; STL, STEP and other files are stored for reference.</Empty>}
-      <div className="grid files">
-        {shown.map((f) => (
-          <button className="card file" key={f.id} onClick={() => setOpen(f)}>
-            {f.thumb ? <img src={`/api/files/${f.id}/thumb`} alt="" loading="lazy" /> : <div className="thumb-blank">{f.kind.toUpperCase()}</div>}
-            <b title={f.name}>{f.name}</b>
-            <small className="muted">{f.project_name ? f.project_name + ' · ' : ''}{bytes(f.size)}</small>
-            <div>{f.printable ? <Badge kind="ok">Print-ready</Badge> : null}{f.version > 1 ? <Badge kind="info">v{f.version}</Badge> : null}{String(f.tags).split(',').map((t) => t.trim()).filter(Boolean).map((t) => <Badge key={t} kind="muted">{t}</Badge>)}</div>
-          </button>
-        ))}
-      </div>
-      {open && <FileModal file={open} files={files} projects={projects} onClose={() => setOpen(null)} reload={both} />}
-      {manage && <ProjectsModal projects={projects} onClose={() => setManage(false)} reload={both} />}
+      {loaded && !projects.length ? <Empty>Drop files here or use “Upload files”. Each file gets a project, and files with the same name share one. Sliced <code>.gcode.3mf</code> files can be printed from here; STL, STEP and other files are kept for reference.</Empty> : (
+        <>
+          <div className="spool-tools">
+            <input type="search" placeholder="Search name, file, tag, filament…" value={f.q} onChange={(e) => setF({ ...f, q: e.target.value })} aria-label="Search projects" />
+            {select('category', 'Any category')}
+            <select value={f.stage} onChange={(e) => setF({ ...f, stage: e.target.value })} aria-label="Status"><option value="">Any status</option>{Object.entries(STAGE_LABEL).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+            {select('material', 'Any filament')}
+            {select('tag', 'Any tag')}
+            {filtered && <button className="ghost" onClick={() => setF(START)}>Clear</button>}
+          </div>
+          <div className="spool-tools">
+            <div className="filters">{QUICK.map(([k, label, test]) => <button key={k} className={'filter' + (k === quick[0] ? ' active' : '')} aria-pressed={k === quick[0]} onClick={() => setF({ ...f, quick: k })}>{label} <small>{found.filter(test).length}</small></button>)}</div>
+            <span className="spacer" />
+            <select className="phone-only" value={view.sort} onChange={(e) => sortBy(e.target.value, COLUMNS.find((c) => c.key === e.target.value)?.first)} aria-label="Sort by">
+              <option value="name">Sort by name</option>{COLUMNS.map((c) => <option key={c.key} value={c.key}>Sort by {c.label.toLowerCase()}</option>)}
+            </select>
+            <select value={view.group} onChange={(e) => setView({ ...view, group: e.target.value })} aria-label="Group by"><option value="">No groups</option>{Object.entries(GROUPS).map(([k, [l]]) => <option key={k} value={k}>Group by {l}</option>)}</select>
+            <button aria-expanded={choosing} onClick={() => setChoosing(!choosing)}>Columns</button>
+          </div>
+          {choosing && (
+            <fieldset className="panel column-picker"><legend className="overline">Columns to show</legend>
+              {COLUMNS.map((c) => <label key={c.key} className="inline"><input type="checkbox" checked={view.columns.includes(c.key)} onChange={(e) => setView({ ...view, columns: e.target.checked ? [...view.columns, c.key] : view.columns.filter((k: string) => k !== c.key) })} /> {c.label}</label>)}
+              <button className="ghost small" onClick={() => setView({ ...view, columns: DEFAULT_COLUMNS })}>Use the standard columns</button>
+            </fieldset>
+          )}
+          {loaded && !shown.length && <Empty>No project matches. <button className="ghost" onClick={() => setF(START)}>Show all</button></Empty>}
+          {shown.length > 0 && (
+            <div className="table-wrap">
+              <table className="cards projects">
+                <thead><tr>{head('name', 'Project')}{columns.map((c) => head(c.key, c.label, c.num, c.first))}</tr></thead>
+                {groups.map(([name, rows]) => (
+                  <tbody key={name}>
+                    {name && <tr className="group-row"><th colSpan={columns.length + 1}>{name} <small className="muted">{rows.length}</small></th></tr>}
+                    {rows.map((p) => (
+                      <tr key={p.id} className="click" onClick={(e) => { if (!(e.target as HTMLElement).closest('a')) location.hash = `#/library/project/${p.id}`; }}>
+                        <td className="wide"><div className="project-cell">
+                          {p.cover ? <img src={p.cover} alt="" loading="lazy" /> : <span className="thumb-blank">{(p.kinds[0] ?? '–').toUpperCase()}</span>}
+                          <span><a href={`#/library/project/${p.id}`}><b>{p.name}</b></a>
+                            <small className="muted">{p.building ? `Being made: ${p.building.done} of ${p.building.needed} plates${p.building.missing ? `, ${p.building.missing} missing` : ''}` : p.printable ? `${p.plates} plate${p.plates === 1 ? '' : 's'}` : p.file_count ? 'Not sliced yet' : 'No files yet'}</small></span>
+                        </div></td>
+                        {columns.map((c) => <td key={c.key} className={c.num ? 'num' : ''} data-label={c.label}>{c.show(p) || null}</td>)}
+                      </tr>
+                    ))}
+                  </tbody>
+                ))}
+              </table>
+            </div>
+          )}
+        </>
+      )}
+      {adding && <FormModal title="New project" fields={PROJECT_FIELDS} initial={{}} saveLabel="Create" onClose={() => setAdding(false)} onSave={(v) => post('/projects', v).then((r) => { location.hash = `#/library/project/${r.id}`; })} />}
     </div>
   );
 }

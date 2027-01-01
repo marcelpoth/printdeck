@@ -6,6 +6,7 @@ import type { PrinterConn, PrinterState, Tray } from './bambu.ts';
 import { fetchPrintInfo } from './printinfo.ts';
 import { notify } from './notify.ts';
 import { adoptFile } from './library.ts';
+import { syncBuild } from './builds.ts';
 import { clearLink, syncOrder } from './flow.ts';
 import { problemText, wasCancelled } from './errors.ts';
 import type { Problem } from './errors.ts';
@@ -111,7 +112,7 @@ async function attachPrintInfo(jobId: number, conn: PrinterConn) {
         fs.writeFileSync(thumb, info.thumbnail);
       }
       // Keep the sliced file in the library, so this print can be queued again from PrintDeck.
-      const fileId = info.file ? await adoptFile(info.file.path, info.file.name).catch(() => null) : null;
+      const fileId = info.file ? await adoptFile(info.file.path, info.file.name, { note: 'Kept from a print started outside PrintDeck', inUse: false }).catch(() => null) : null;
       const reported = Array.isArray(conn.raw.ams_mapping) ? JSON.stringify(conn.raw.ams_mapping.map(Number)) : null;
       run('UPDATE jobs SET plate_info = ?, thumb = ?, plate = ?, ams_mapping = COALESCE(ams_mapping, ?), file_id = COALESCE(file_id, ?) WHERE id = ?', JSON.stringify(info.plate), thumb, info.plate.index, reported, fileId, jobId);
       return;
@@ -177,6 +178,7 @@ export function finalizeJob(job: any, status: string, s: PrinterState | null, no
   const where = printer ? ` on ${printer}` : '';
   const mins = Math.round(duration / 60);
   const took = mins >= 60 ? `${Math.floor(mins / 60)} h ${mins % 60} min` : `${mins} min`;
+  syncBuild(job.build_id);
   syncOrder(job.order_id);
   // The notification links to the page where the plate is marked clear, which can start the next job.
   const url = job.printer_id ? clearLink(job.printer_id) : undefined;

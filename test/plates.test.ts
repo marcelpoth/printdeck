@@ -98,7 +98,7 @@ test('the filament of a queued print can be chosen, and decides which slot is us
   await empty();
 });
 
-test('orders, projects and prices count every plate', async () => {
+test('orders and prices count every plate', async () => {
   const [, all] = await o.post('/api/quote', { file_id: file.id });
   assert.equal(all.grams, 50);
   assert.equal(all.hours, 3);
@@ -106,22 +106,12 @@ test('orders, projects and prices count every plate', async () => {
 
   const [, order] = await o.post('/api/orders', { title: 'Lamps', status: 'accepted', items: [{ description: 'Lamp', qty: 2, unit_price: 100, file_id: file.id }] });
   await o.post('/api/jobs', { file_id: file.id, plates: [2], order_id: order.id });
-  assert.deepEqual((await o.post(`/api/orders/${order.id}/queue`))[1], { added: 5 });
-  assert.deepEqual((await o.post(`/api/orders/${order.id}/queue`))[1], { added: 0 });
+  assert.deepEqual((await o.post(`/api/orders/${order.id}/queue`))[1], { added: 5, from_stock: 0 });
+  assert.deepEqual((await o.post(`/api/orders/${order.id}/queue`))[1], { added: 0, from_stock: 0 });
   await empty();
   const [, part] = await o.post('/api/orders', { title: 'Shade', status: 'accepted', items: [{ description: 'Shade', qty: 2, unit_price: 50, file_id: file.id, plate: 3 }] });
   await o.post(`/api/orders/${part.id}/queue`);
   assert.deepEqual((await queued()).map((j: any) => j.plate), [3, 3]);
-  await empty();
-
-  const [, project] = await o.post('/api/projects', { name: 'Lamps' });
-  await o.put(`/api/files/${file.id}`, { project_id: project.id, project_qty: 1 });
-  await o.post('/api/jobs', { file_id: file.id, plates: [1] });
-  let [, p] = await o.get(`/api/projects/${project.id}`);
-  assert.deepEqual([p.parts[0].waiting, p.parts[0].grams, p.parts[0].plate_count], [0, 50, 3]);
-  assert.deepEqual((await o.post(`/api/projects/${project.id}/queue`))[1], { added: 2 });
-  [, p] = await o.get(`/api/projects/${project.id}`);
-  assert.equal(p.parts[0].waiting, 1);
   await empty();
 });
 

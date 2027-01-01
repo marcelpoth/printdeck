@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, attempt, day, del, dur, grams, notify, post, put, useData } from '../api';
-import { Badge, Bar, Empty, FormModal, Modal, PageHead, Tabs } from '../ui';
+import { Badge, Bar, Empty, Finder, finds, FormModal, Modal, PageHead, Tabs } from '../ui';
 import type { Field } from '../ui';
 
 const FIELDS: Field[] = [
@@ -34,7 +34,7 @@ function TodoModal({ todo, onClose, reload }: { todo: any; onClose: () => void; 
   const saveNotes = () => notes !== (todo.notes ?? '') && save({ notes });
   return (
     <Modal title={todo.title} onClose={() => { saveNotes(); onClose(); }} wide>
-      <p><Due todo={todo} />{todo.source && <Badge kind="muted">{todo.source}</Badge>}</p>
+      <p><Due todo={todo} />{todo.project_id && <a href={`#/library/project/${todo.project_id}`}>{todo.project_name}</a>} {todo.source && <Badge kind="muted">{todo.source}</Badge>}</p>
       <div className="grid two">
         <div className="todo-steps">
           {groups.map((g) => (
@@ -54,7 +54,7 @@ function TodoModal({ todo, onClose, reload }: { todo: any; onClose: () => void; 
         </div>
         <div>
           {todo.thumb && <img className="todo-thumb" src={`/api/files/${todo.file_id}/thumb`} alt="" />}
-          {todo.file_id && <p><a className="button" href={`/api/files/${todo.file_id}/download`}>Download model</a> <a href={`#/library/${todo.file_id}`}>Show in Library</a></p>}
+          {todo.file_id && <p><a className="button" href={`/api/files/${todo.file_id}/download`}>Download model</a></p>}
           {todo.plates.length > 0 && (
             <div className="table-wrap">
               <table>
@@ -86,7 +86,9 @@ export function Todos({ id }: { id: number }) {
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => setOpen(id), [id]);
   const todo = todos.find((t) => t.id === open);
-  const shown = todos.filter((t) => !!t.done_at === (tab === 'done'));
+  const [q, setQ] = useState('');
+  const inTab = todos.filter((t) => !!t.done_at === (tab === 'done'));
+  const shown = inTab.filter((t) => finds(q, t.title, t.project_name, t.source, t.details, t.notes, ...t.steps.map((s: any) => s.text)));
   const close = () => { setOpen(0); if (id) location.hash = '#/todo'; };
   const upload = async (file?: File) => {
     if (!file) return;
@@ -105,7 +107,9 @@ export function Todos({ id }: { id: number }) {
         <input ref={input} type="file" hidden accept=".zip" onChange={(e) => { upload(e.target.files?.[0]); e.target.value = ''; }} />
       </PageHead>
       <Tabs tabs={[['open', `Open (${todos.filter((t) => !t.done_at).length})`], ['done', `Done (${todos.filter((t) => t.done_at).length})`]]} value={tab} onChange={setTab} />
-      {loaded && !shown.length && <Empty>{tab === 'done' ? 'Finished to-dos will appear here.' : <>Nothing to do. Add a to-do, or import a <code>.todo.zip</code> batch file.</>}</Empty>}
+      {inTab.length > 0 && <Finder value={q} onChange={setQ} placeholder="Search to-do, project or step" />}
+      {inTab.length > 0 && !shown.length && <Empty>No to-do matches.</Empty>}
+      {loaded && !inTab.length && <Empty>{tab === 'done' ? 'Finished to-dos will appear here.' : <>Nothing to do. Add a to-do, or import a <code>.todo.zip</code> batch file.</>}</Empty>}
       <div className="grid files">
         {shown.map((t) => {
           const done = t.steps.filter((s: any) => s.done).length;
@@ -113,6 +117,7 @@ export function Todos({ id }: { id: number }) {
             <button className="card file" key={t.id} onClick={() => setOpen(t.id)}>
               {t.thumb ? <img src={`/api/files/${t.file_id}/thumb`} alt="" loading="lazy" /> : null}
               <b title={t.title}>{t.title}</b>
+              {t.project_name && <small className="muted">{t.project_name}</small>}
               {t.steps.length > 0 && <><small className="muted">{done} of {t.steps.length} steps</small><Bar value={(done / t.steps.length) * 100} /></>}
               <div><Due todo={t} />{t.source && <Badge kind="muted">{t.source}</Badge>}</div>
             </button>

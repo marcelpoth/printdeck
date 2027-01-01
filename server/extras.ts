@@ -3,18 +3,17 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import mqtt from 'mqtt';
 import type { MqttClient } from 'mqtt';
-import { all, get, run, db, getSetting, DATA_DIR, FILES_DIR } from './db.ts';
+import { all, get, run, db, getSetting, BACKUP_DIR, DATA_DIR, FILES_DIR, PHOTOS_DIR } from './db.ts';
 import { printers, ACTIVE_STATES } from './bambu.ts';
 import { cameraFrame } from './camera.ts';
 import { notify } from './notify.ts';
 import { jobHooks, recalcCosts } from './jobs.ts';
 import { planStarts } from './flow.ts';
 import { startJob } from './queue.ts';
-import { mergeFilaments, platesOf } from './plates.ts';
 
 export const SNAP_DIR = path.join(DATA_DIR, 'snapshots');
 export const LAPSE_DIR = path.join(DATA_DIR, 'timelapse');
-export const BACKUP_DIR = path.resolve(process.env.BACKUP_DIR || path.join(DATA_DIR, 'backups'));
+export { BACKUP_DIR };
 for (const d of [SNAP_DIR, LAPSE_DIR]) fs.mkdirSync(d, { recursive: true });
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -231,38 +230,6 @@ export function spoolsToDry() {
     });
 }
 
-// ---------- Quotes ----------
-/** Price for printing a sliced file: filament, electricity, machine time and labour, plus the markup. */
-export function quote(b: any) {
-  const file = get('SELECT * FROM files WHERE id = ?', b.file_id);
-  if (!file?.printable) throw Object.assign(new Error('Choose a sliced file'), { statusCode: 400 });
-  // One plate, or all of them: a file with several plates makes one product.
-  const plates = platesOf(file).filter((p) => !Number(b.plate) || p.index === Number(b.plate));
-  if (!plates.length) throw Object.assign(new Error('The file has no plate data'), { statusCode: 400 });
-  const copies = Math.max(1, Math.round(Number(b.copies) || 1));
-  const printer = get('SELECT * FROM printers WHERE id = ?', b.printer_id) ?? get('SELECT * FROM printers WHERE enabled = 1 ORDER BY id LIMIT 1');
-  const perGram = (type: string) =>
-    get('SELECT SUM(price) / SUM(initial_g) v FROM spools WHERE price > 0 AND initial_g > 0 AND upper(material) = upper(?)', type)?.v ??
-    get('SELECT SUM(price) / SUM(initial_g) v FROM spools WHERE price > 0 AND initial_g > 0')?.v ?? 0;
-  const filaments = mergeFilaments(plates).map((f) => ({ type: f.type, color: f.color, grams: f.used_g, cost: f.used_g * perGram(f.type) }));
-  const hours = plates.reduce((a, p) => a + p.prediction_s, 0) / 3600;
-  const each = {
-    filament: filaments.reduce((a, f) => a + f.cost, 0),
-    energy: printer ? (printer.power_watts / 1000) * hours * Number(getSetting('kwh_price') || 0) : 0,
-    machine: printer ? printer.hourly_rate * hours : 0,
-  };
-  const labour = (Math.max(0, Number(b.labour_min) || 0) / 60) * Number(getSetting('labour_rate') || 0);
-  const markup = b.markup_pct === undefined || b.markup_pct === '' ? Number(getSetting('markup_pct') || 0) : Number(b.markup_pct);
-  const cost = (each.filament + each.energy + each.machine) * copies + labour;
-  const price = cost * (1 + markup / 100);
-  return {
-    file_id: file.id, name: file.name.replace(/(\.gcode)?\.3mf$/i, ''), plate: Number(b.plate) || null, copies, printer_name: printer?.name ?? null,
-    hours: hours * copies, grams: filaments.reduce((a, f) => a + f.grams, 0) * copies, filaments,
-    filament: each.filament * copies, energy: each.energy * copies, machine: each.machine * copies, labour, cost, markup_pct: markup,
-    price, unit_price: price / copies,
-  };
-}
-
 // ---------- Automatic backups ----------
 const stamp = () => new Date().toISOString().slice(0, 10);
 export function listBackups() {
@@ -275,7 +242,9 @@ export function runBackup() {
   const target = path.join(BACKUP_DIR, `printdeck-${stamp()}.db`);
   fs.rmSync(target, { force: true });
   db.exec(`VACUUM INTO '${target.replace(/'/g, "''")}'`);
-  if (getSetting('backup_files') === '1') fs.cpSync(FILES_DIR, path.join(BACKUP_DIR, 'files'), { recursive: true, force: false, errorOnExist: false });
+  if (getSetting('backup_files') === '1') {
+    for (const [from, to] of [[FILES_DIR, 'files'], [PHOTOS_DIR, 'photos']]) fs.cpSync(from, path.join(BACKUP_DIR, to), { recursive: true, force: false, errorOnExist: false });
+  }
   const keep = Math.max(1, Number(getSetting('backup_keep')) || 7);
   for (const old of listBackups().slice(keep)) fs.rmSync(path.join(BACKUP_DIR, old.name), { force: true });
   return { name: path.basename(target), dir: BACKUP_DIR };

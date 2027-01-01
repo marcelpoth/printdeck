@@ -332,6 +332,34 @@ table.spools tr.picked td { background: var(--accent-soft); }
 .todo-steps textarea { width: 100%; }
 .pre { white-space: pre-line; }
 
+main .spool-tools input[type='search'] { width: 304px; }
+.row + .spool-tools { margin-top: var(--s4); }
+button.sort { border: 0; background: none; box-shadow: none; padding: 0; min-height: 0; font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit; }
+button.sort:hover:not(:disabled) { background: none; color: var(--text); }
+.project-cell { display: flex; align-items: center; gap: var(--s3); min-width: 208px; }
+.project-cell img, .project-cell .thumb-blank { width: 48px; height: 48px; object-fit: cover; border-radius: var(--radius-sm); background: var(--bg); flex-shrink: 0; }
+.project-cell small { display: block; }
+.project-cell a { color: inherit; }
+.materials { white-space: nowrap; }
+.materials .swatch { margin-right: -4px; }
+.materials .swatch:last-of-type { margin-right: var(--s1); }
+.column-picker { display: flex; flex-wrap: wrap; gap: var(--s3) var(--s6); align-items: center; }
+.project-head { display: flex; gap: var(--s6); align-items: flex-start; }
+.project-head > img, .project-head > .thumb-blank { width: 208px; aspect-ratio: 1; object-fit: cover; border-radius: var(--radius-sm); background: var(--bg); flex-shrink: 0; }
+.project-head .facts { margin-bottom: var(--s4); }
+.project-head .chip { margin-top: 0; }
+.tiles.four { grid-template-columns: repeat(4, 1fr); }
+.mini { width: 40px; height: 40px; object-fit: contain; border-radius: 4px; vertical-align: middle; flex-shrink: 0; }
+.set-plates input[type='number'], .part-row input[type='number'] { width: 80px; }
+.set-plates { margin-top: var(--s3); }
+.part-row { margin-bottom: var(--s2); }
+.version input { width: 100%; margin-top: var(--s1); }
+.build .num { min-width: 56px; }
+footer.plain { margin-top: var(--s4); }
+.phone-only { display: none; }
+table.projects th, table.projects td { padding-left: var(--s3); padding-right: var(--s3); }
+table.projects tr.group-row th { background: var(--bg); color: var(--text); font: var(--t-heading); text-transform: none; letter-spacing: 0; }
+
 /* Quote / invoice sheet and the customer's status page */
 .paper { background: #fff; color: #111; max-width: 800px; padding: var(--s12); border: 1px solid var(--line); border-radius: var(--radius-sm); box-shadow: var(--shadow); margin-bottom: var(--s6); }
 .paper header { display: flex; justify-content: space-between; gap: var(--s6); margin-bottom: var(--s8); }
@@ -434,5 +462,15 @@ table.spools tr.picked td { background: var(--accent-soft); }
   table.spools.cards tr.group-row th { display: block; height: auto; padding: 0; border: 0; background: none; }
   table.spools.cards tr.group-row th.check { width: var(--s8); }
   .spool-tools .spacer { display: none; }
+  .phone-only { display: block; }
+  .spool-tools > select { flex: 1 1 40%; }
+  .spool-tools input[type='search'] { flex: 1 1 100%; }
+  .tiles.four { grid-template-columns: 1fr 1fr; }
+  .project-head { flex-direction: column; }
+  .project-head > img { width: 100%; max-height: 240px; aspect-ratio: auto; }
+  .project-head > .thumb-blank { display: none; }
+  table.projects tr.group-row { display: block; }
+  table.projects tr.group-row th { display: flex; align-items: center; gap: var(--s2); background: none; border: 0; padding: 0; }
+  .build .row, .list li { flex-wrap: wrap; }
   .spool-tools select { flex: 1; min-width: 0; }
 }
