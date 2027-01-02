@@ -6,7 +6,7 @@ Self-hosted 3D print management for Bambu Lab printers. One Docker container, ma
 - **Filament**: spool stock with price and remaining weight, linked to AMS slots, deducted automatically after each print.
 - **Prints**: every print is logged with duration, filament and cost. A queue of sliced files you start from the app.
 - **Library**: a list of projects. Each holds its files with all their versions, photos, notes and to-dos, and says what makes one complete product.
-- **To-dos**: a checklist per model (print, check the fit, photograph, publish) with due dates, added by hand or from a batch file.
+- **To-dos**: one list sorted by due date. Type a to-do and press Enter, tick it off in the list, or open it for its steps, notes and model. To-dos for a batch of models can come from a batch file.
 - **Costs and orders**: filament, electricity and machine cost per print. Customers, quotes and orders with margin.
 - **Maintenance**: schedules by print hours or days, a maintenance log, and spare parts stock.
 

@@ -17,17 +17,18 @@ export const put = json('PUT');
 export const del = (path: string) => api(path, { method: 'DELETE' });
 
 // ----- Toasts -----
-type Toast = { id: number; text: string; kind: 'error' | 'ok' };
+type Toast = { id: number; text: string; kind: 'error' | 'ok'; action?: { label: string; run: () => void } };
 let toasts: Toast[] = [];
 const toastSubs = new Set<() => void>();
-export function notify(text: string, kind: Toast['kind'] = 'ok') {
-  const t = { id: Date.now() + Math.random(), text, kind };
+export function notify(text: string, kind: Toast['kind'] = 'ok', action?: Toast['action']) {
+  const t: Toast = { id: Date.now() + Math.random(), text, kind, action };
   toasts = [...toasts, t];
   toastSubs.forEach((f) => f());
-  setTimeout(() => {
-    toasts = toasts.filter((x) => x !== t);
-    toastSubs.forEach((f) => f());
-  }, kind === 'error' ? 6000 : 3000);
+  setTimeout(() => dismiss(t), action ? 8000 : kind === 'error' ? 6000 : 3000);
+}
+export function dismiss(t: Toast) {
+  toasts = toasts.filter((x) => x !== t);
+  toastSubs.forEach((f) => f());
 }
 export const useToasts = () => useSyncExternalStore((cb) => (toastSubs.add(cb), () => toastSubs.delete(cb)), () => toasts);
 /** Runs an action and shows any error as a toast. Returns true on success. */

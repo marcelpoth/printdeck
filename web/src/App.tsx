@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, post, attempt, setCurrency, useToasts } from './api';
+import { api, post, attempt, dismiss, setCurrency, useToasts } from './api';
 import { Dashboard } from './pages/Dashboard';
 import { Printers, PrinterDetail } from './pages/Printers';
 import { Filament } from './pages/Filament';
@@ -56,7 +56,7 @@ function Login({ setup, onDone }: { setup: boolean; onDone: () => void }) {
 
 function Toasts() {
   const toasts = useToasts();
-  return <div className="toasts">{toasts.map((t) => <div key={t.id} className={'toast ' + t.kind}>{t.text}</div>)}</div>;
+  return <div className="toasts">{toasts.map((t) => <div key={t.id} className={'toast ' + t.kind}><span>{t.text}</span>{t.action && <button onClick={() => { dismiss(t); t.action!.run(); }}>{t.action.label}</button>}</div>)}</div>;
 }
 
 export function App() {
@@ -91,7 +91,8 @@ export function App() {
     const load = () => api('/dashboard').then((d) => setCounts({ prints: d.to_review, filament: d.low_spools.length, maintenance: d.maintenance_due.length, todo: d.todos_due.length })).catch(() => {});
     load();
     const t = setInterval(load, 60_000);
-    return () => clearInterval(t);
+    window.addEventListener('pd-counts', load);
+    return () => { clearInterval(t); window.removeEventListener('pd-counts', load); };
   }, [auth?.authed, hash]);
 
   if (hash.startsWith('status/')) return <PublicStatus token={hash.slice(7)} />;
