@@ -9,6 +9,7 @@ import { adoptFile } from './library.ts';
 import { syncBuild } from './builds.ts';
 import { clearLink, syncOrder } from './flow.ts';
 import { problemText, wasCancelled } from './errors.ts';
+import { slotAt, slotIndex } from './models.ts';
 import type { Problem } from './errors.ts';
 
 const cancelRequested = new Set<number>();
@@ -82,7 +83,7 @@ function guessMapping(filaments: any[], s: PrinterState): number[] {
   for (const f of filaments) {
     const same = trays.filter((t) => t.type.toUpperCase() === String(f.type).toUpperCase());
     const best = [...(same.length ? same : trays)].sort((a, b) => colorDistance(a.color, f.color) - colorDistance(b.color, f.color))[0];
-    mapping[f.id - 1] = !best ? -1 : best.ams_id === 255 ? 254 : best.ams_id * 4 + best.tray_id;
+    mapping[f.id - 1] = best ? slotIndex(best) : -1;
   }
   return Array.from(mapping, (m) => m ?? -1);
 }
@@ -130,7 +131,8 @@ function estimateUsage(job: any, s: PrinterState | null, fraction: number) {
     {
       const usage = plate.filaments.map((f: any) => {
         const m = mapping[f.id - 1] ?? -1;
-        const spool = m === 254 ? spoolInSlot(job.printer_id, 255, 254) : m >= 0 ? spoolInSlot(job.printer_id, Math.floor(m / 4), m % 4) : null;
+        const slot = slotAt(m);
+        const spool = slot && spoolInSlot(job.printer_id, slot.ams_id, slot.tray_id);
         return { spool_id: spool?.id ?? null, grams: f.used_g * fraction, label: spool ? undefined : `${f.type} (no spool assigned)` };
       });
       return { usage, source: 'slicer' };

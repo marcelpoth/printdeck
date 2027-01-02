@@ -97,19 +97,21 @@ export async function startApp(env: Record<string, string> = {}, dir = fs.mkdtem
   };
 }
 
-/** Starts the simulated Bambu printer on free ports. */
-export async function startMockPrinter(seconds = 4) {
-  const [mqtt, ftp, camera] = [await freePort(), await freePort(), await freePort()];
+/** Starts the simulated Bambu printer on free ports. An H3C runs beside a P1S when it is given the same ports, on another local address. */
+export async function startMockPrinter(seconds = 4, model: 'P1S' | 'H3C' = 'P1S', ports?: number[]) {
+  const [mqtt, ftp, camera] = ports ?? [await freePort(), await freePort(), await freePort()];
+  const host = model === 'H3C' ? '127.0.0.2' : '127.0.0.1';
   const child = spawn(process.execPath, [...NODE_ARGS, 'mock/mock-printer.ts'], {
-    cwd: ROOT, env: { ...process.env, MOCK_MQTT_PORT: String(mqtt), MOCK_FTP_PORT: String(ftp), MOCK_CAMERA_PORT: String(camera), MOCK_PRINT_SECONDS: String(seconds) }, stdio: 'ignore',
+    cwd: ROOT, env: { ...process.env, MOCK_MQTT_PORT: String(mqtt), MOCK_FTP_PORT: String(ftp), MOCK_CAMERA_PORT: String(camera), MOCK_PRINT_SECONDS: String(seconds), MOCK_MODEL: model, MOCK_HOST: host }, stdio: 'ignore',
   });
   await until('the simulated printer', () => new Promise<boolean>((resolve) => {
-    const s = net.connect(mqtt, '127.0.0.1', () => { s.destroy(); resolve(true); });
+    const s = net.connect(mqtt, host, () => { s.destroy(); resolve(true); });
     s.on('error', () => resolve(false));
   }));
   return {
+    ports: [mqtt, ftp, camera],
     env: { BAMBU_MQTT_PORT: String(mqtt), BAMBU_FTP_PORT: String(ftp), BAMBU_CAMERA_PORT: String(camera) },
-    printer: { name: 'Test printer', model: 'P1S', ip: '127.0.0.1', serial: '01P00A000000001', access_code: '12345678' },
+    printer: { name: model === 'P1S' ? 'Test printer' : 'Test H3C', model, ip: host, serial: model === 'P1S' ? '01P00A000000001' : '32X00A000000001', access_code: '12345678' },
     stop: () => stopChild(child),
   };
 }
@@ -143,8 +145,8 @@ function zip(files: Record<string, Buffer>): Buffer {
 }
 
 /** A sliced file with several plates. Each plate lists its filaments; the picture of plate N is the text "picture N" unless given. */
-export function platesUpload(name: string, plates: { id: number; type: string; color: string; used_g: number }[][], pictures?: Buffer[]) {
-  const config = plates.map((used, i) => `<plate><metadata key="index" value="${i + 1}"/><metadata key="prediction" value="3600"/><metadata key="weight" value="${used.reduce((a, f) => a + f.used_g, 0)}"/>${used.map((f) => `<filament id="${f.id}" type="${f.type}" color="${f.color}" used_g="${f.used_g}"/>`).join('')}</plate>`).join('');
+export function platesUpload(name: string, plates: { id: number; type: string; color: string; used_g: number }[][], pictures?: Buffer[], slicer: { code?: string; nozzle?: number } = {}) {
+  const config = plates.map((used, i) => `<plate><metadata key="index" value="${i + 1}"/>${slicer.code ? `<metadata key="printer_model_id" value="${slicer.code}"/>` : ''}${slicer.nozzle ? `<metadata key="nozzle_diameters" value="${slicer.nozzle}"/>` : ''}<metadata key="prediction" value="3600"/><metadata key="weight" value="${used.reduce((a, f) => a + f.used_g, 0)}"/>${used.map((f) => `<filament id="${f.id}" type="${f.type}" color="${f.color}" used_g="${f.used_g}"/>`).join('')}</plate>`).join('');
   const files: Record<string, Buffer> = { 'Metadata/slice_info.config': Buffer.from(`<config>${config}</config>`) };
   plates.forEach((_, i) => {
     files[`Metadata/plate_${i + 1}.gcode`] = Buffer.from('G28\n');

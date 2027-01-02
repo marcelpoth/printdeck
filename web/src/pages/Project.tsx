@@ -43,7 +43,7 @@ function FileModal({ file, projects, onClose, reload }: { file: any; projects: a
           <p className="muted">{file.kind.toUpperCase()} · {bytes(file.size)} · added {day(file.created_at)}</p>
           {file.plates.map((p: any) => (
             <div key={p.index} className="plate">
-              <b>Plate {p.index}</b> <span className="muted">{dur(p.prediction_s)} · {grams(p.weight_g)}</span>
+              <b>Plate {p.index}</b> <span className="muted">{dur(p.prediction_s)} · {grams(p.weight_g)}{p.printer ? ` · sliced for ${p.printer}` : ''}</span>
               <div>{p.filaments.map((f: any) => <span key={f.id} className="chip"><Swatch color={f.color} /> {f.type} {grams(f.used_g)}</span>)}</div>
             </div>
           ))}

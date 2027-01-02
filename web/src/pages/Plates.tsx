@@ -1,9 +1,8 @@
 import { useState } from 'react';
-import { useData, usePrinterStates, put, attempt, notify, grams, dur, slotName } from '../api';
+import { useData, usePrinterStates, put, attempt, notify, grams, dur, slotName, trayIndex } from '../api';
 import type { PState, Tray } from '../api';
 import { Modal, Swatch } from '../ui';
 
-export const trayIndex = (t: Tray) => (t.ams_id === 255 ? 254 : t.ams_id * 4 + t.tray_id);
 export const traysOf = (s?: PState): Tray[] => (s ? [...s.ams.flatMap((a) => a.trays), ...(s.external ? [s.external] : [])] : []);
 export const spoolLabel = (s: any) => `${[s.brand, s.material, s.name, s.color_name].filter(Boolean).join(' ')} (${grams(s.remaining_g)})`;
 const base = (m: string) => String(m).toUpperCase().split(/[^A-Z0-9]/)[0];
