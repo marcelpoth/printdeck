@@ -2,12 +2,16 @@ import { all, get, getSetting } from './db.ts';
 import { platesOf } from './plates.ts';
 import { printsFor, setLabel, setLines, setParts, stem } from './projects.ts';
 import type { Plate } from './threemf.ts';
+import { canPrint } from './models.ts';
 
 const fail = (message: string) => Object.assign(new Error(message), { statusCode: 400 });
 
-/** What printing these plates is expected to cost, from the slicer's figures. */
+/** What printing these plates is expected to cost, from the slicer's figures. Without a chosen printer, each plate counts for the first printer it was sliced for. */
 export function estimate(prints: { plate: Plate; count: number }[], printerId?: any) {
-  const printer = get('SELECT * FROM printers WHERE id = ?', printerId) ?? get('SELECT * FROM printers WHERE enabled = 1 ORDER BY id LIMIT 1');
+  const chosen = get('SELECT * FROM printers WHERE id = ?', printerId);
+  const enabled = chosen ? [] : all('SELECT * FROM printers WHERE enabled = 1 ORDER BY id');
+  const printerFor = (plate?: Plate) => chosen ?? enabled.find((p) => canPrint(plate?.printer, p.model)) ?? enabled[0];
+  const byPrinter = (rate: (p: any) => number) => prints.reduce((a, { plate, count }) => { const p = printerFor(plate); return a + (p ? (rate(p) * plate.prediction_s * count) / 3600 : 0); }, 0);
   const perGram = (type: string) =>
     get('SELECT SUM(price) / SUM(initial_g) v FROM spools WHERE price > 0 AND initial_g > 0 AND upper(material) = upper(?)', type)?.v ??
     get('SELECT SUM(price) / SUM(initial_g) v FROM spools WHERE price > 0 AND initial_g > 0')?.v ?? 0;
@@ -25,10 +29,10 @@ export function estimate(prints: { plate: Plate; count: number }[], printerId?: 
   const list = [...filaments.values()];
   const hours = prints.reduce((a, p) => a + p.plate.prediction_s * p.count, 0) / 3600;
   return {
-    printer_name: printer?.name ?? null, hours, grams: list.reduce((a, f) => a + f.grams, 0), filaments: list,
+    printer_name: [...new Set(prints.map((p) => printerFor(p.plate)?.name).filter(Boolean))].join(', ') || null, hours, grams: list.reduce((a, f) => a + f.grams, 0), filaments: list,
     filament: list.reduce((a, f) => a + f.cost, 0),
-    energy: printer ? (printer.power_watts / 1000) * hours * Number(getSetting('kwh_price') || 0) : 0,
-    machine: printer ? printer.hourly_rate * hours : 0,
+    energy: byPrinter((p) => p.power_watts / 1000) * Number(getSetting('kwh_price') || 0),
+    machine: byPrinter((p) => p.hourly_rate),
   };
 }
 

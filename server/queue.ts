@@ -4,12 +4,11 @@ import { printers, ACTIVE_STATES } from './bambu.ts';
 import type { PrinterConn, PrinterState, Tray } from './bambu.ts';
 import { colorDistance, jobPlate, spoolInSlot } from './jobs.ts';
 import { notify } from './notify.ts';
+import { canPrint, slotAt, slotIndex, slotName } from './models.ts';
 import type { Choice, Choices } from './plates.ts';
 
 const fail = (code: number, message: string) => Object.assign(new Error(message), { statusCode: code });
 const traysOf = (s: PrinterState): Tray[] => [...s.ams.flatMap((a) => a.trays), ...(s.external ? [s.external] : [])];
-const slotIndex = (t: Tray) => (t.ams_id === 255 ? 254 : t.ams_id * 4 + t.tray_id);
-const slotName = (t: Tray) => (t.ams_id === 255 ? 'the external spool' : `AMS ${String.fromCharCode(65 + t.ams_id)}${t.tray_id + 1}`);
 const spoolLabel = (sp: any) => [sp.brand, sp.material, sp.color_name].filter(Boolean).join(' ');
 
 // How far a loaded colour may be from the sliced one (sum of red, green and blue differences) and still count as the same.
@@ -27,7 +26,8 @@ function spoolToFetch(f: any, printerId: number): string {
 
 export interface Readiness {
   printer_id: number; printer_name: string;
-  status: 'ready' | 'busy' | 'offline' | 'filament';
+  /** "model": the file was sliced for another kind of printer, so it can never start here. */
+  status: 'ready' | 'busy' | 'offline' | 'filament' | 'model';
   issues: string[]; mapping: number[];
   /** How far the loaded colours are from the sliced ones, added up; lower is a closer match. */
   score: number;
@@ -37,10 +37,21 @@ export interface Readiness {
 
 interface Pick { tray?: Tray; score?: number; issue?: string; fetch?: string; spool?: any }
 
+/** Why a file cannot be printed on this printer because it was sliced for another model, or null. */
+export function wrongModel(plate: any, printer: any): string | null {
+  return canPrint(plate?.printer, printer.model) ? null : `The file was sliced for the ${plate.printer}, and ${printer.name} is a ${printer.model}. Slice it again for the ${printer.model}`;
+}
+
+/** Whether the tool behind a slot has another nozzle size than the file was sliced for. Only the H3C has a tool per slot. */
+const wrongNozzle = (t: Tray, nozzle?: number) => !!t.nozzle && !!nozzle && t.nozzle !== nozzle;
+const nozzleIssue = (t: Tray, nozzle?: number) => `The tool of ${slotName(t)} has a ${t.nozzle} mm nozzle, and the file was sliced for ${nozzle} mm`;
+
 /** The loaded filament closest to what the file was sliced for. */
-function matchingTray(f: any, trays: Tray[]): Pick {
+function matchingTray(f: any, all: Tray[], nozzle?: number): Pick {
+  const same = all.filter((t) => t.type.toUpperCase() === String(f.type).toUpperCase());
+  const trays = same.filter((t) => !wrongNozzle(t, nozzle));
+  if (same.length && !trays.length) return { issue: nozzleIssue(same[0], nozzle), fetch: `Load ${f.type} in a slot whose tool has a ${nozzle} mm nozzle` };
   const tray = trays
-    .filter((t) => t.type.toUpperCase() === String(f.type).toUpperCase())
     .sort((a, b) => colorDistance(a.color, f.color) - colorDistance(b.color, f.color))[0];
   if (!tray) return { issue: `No ${f.type} is loaded` };
   const score = colorDistance(tray.color, f.color);
@@ -85,13 +96,16 @@ export function readinessOn(job: any, printer: any): Readiness {
   const fetch: string[] = [];
   const mapping: number[] = [];
   let score = 0;
-  if (s?.online) {
+  const plate = jobPlate(job);
+  const model = wrongModel(plate, printer);
+  if (s?.online && !model) {
     const trays = traysOf(s).filter((t) => t.type);
     const choices: Choices = JSON.parse(job.filament_choice || '{}');
     // What each slot has to deliver, since several of the print's filaments can come from the same spool.
     const needs = new Map<Tray, { grams: number; filament: any }>();
-    for (const f of (jobPlate(job)?.filaments ?? []) as any[]) {
-      const pick = choices[f.id] ? chosenTray(choices[f.id], f, printer.id, trays) : matchingTray(f, trays);
+    for (const f of (plate?.filaments ?? []) as any[]) {
+      const pick = choices[f.id] ? chosenTray(choices[f.id], f, printer.id, trays) : matchingTray(f, trays, plate.nozzle);
+      if (pick.tray && wrongNozzle(pick.tray, plate.nozzle)) Object.assign(pick, { issue: nozzleIssue(pick.tray, plate.nozzle), fetch: `Move it to a slot whose tool has a ${plate.nozzle} mm nozzle` });
       mapping[f.id - 1] = pick.tray ? slotIndex(pick.tray) : -1;
       score += pick.score ?? 0;
       if (pick.issue) {
@@ -110,17 +124,18 @@ export function readinessOn(job: any, printer: any): Readiness {
       fetch.push(spoolToFetch({ ...need.filament, used_g: need.grams }, printer.id));
     }
   }
+  if (model) issues.push(model);
   const busy = !!s && (ACTIVE_STATES.includes(s.gcode_state) || !!get("SELECT 1 FROM jobs WHERE printer_id = ? AND status IN ('starting', 'printing')", printer.id));
   return {
     printer_id: printer.id, printer_name: printer.name,
-    status: !s?.online ? 'offline' : busy ? 'busy' : issues.length ? 'filament' : 'ready',
+    status: model ? 'model' : !s?.online ? 'offline' : busy ? 'busy' : issues.length ? 'filament' : 'ready',
     issues, fetch, score, mapping: Array.from(mapping, (m) => m ?? -1),
   };
 }
 
 /** Readiness of a queued job on its chosen printer, or on every printer when none is chosen. */
 export function readiness(job: any): Readiness[] {
-  const rows = job.printer_id ? all('SELECT id, name FROM printers WHERE id = ?', job.printer_id) : all('SELECT id, name FROM printers WHERE enabled = 1 ORDER BY name');
+  const rows = job.printer_id ? all('SELECT id, name, model FROM printers WHERE id = ?', job.printer_id) : all('SELECT id, name, model FROM printers WHERE enabled = 1 ORDER BY name');
   return rows.map((p) => readinessOn(job, p));
 }
 
@@ -130,6 +145,14 @@ export async function startJob(job: any, printerId: number, mapping: number[], o
   if (!printerId) throw fail(400, 'Choose a printer');
   const conn = printers.get(printerId);
   const s = conn.state();
+  const plate = jobPlate(job);
+  const model = wrongModel(plate, conn.row);
+  if (model) throw fail(400, `${model}.`);
+  for (const m of mapping) {
+    const slot = slotAt(m);
+    const tray = slot && traysOf(s).find((t) => t.ams_id === slot.ams_id && t.tray_id === slot.tray_id);
+    if (tray && wrongNozzle(tray, plate?.nozzle)) throw fail(400, `${nozzleIssue(tray, plate.nozzle)}.`);
+  }
   if (!s.online) throw fail(400, 'The printer is offline');
   if (ACTIVE_STATES.includes(s.gcode_state) || get("SELECT 1 FROM jobs WHERE printer_id = ? AND status IN ('starting', 'printing')", printerId)) throw fail(400, 'The printer is busy');
   const file = job.file_id ? get('SELECT * FROM files WHERE id = ?', job.file_id) : null;
@@ -159,13 +182,14 @@ export async function runSchedule() {
       run('UPDATE jobs SET start_at = NULL, schedule_note = ? WHERE id = ?', why, job.id);
       notify('failed', `Scheduled print not started: ${job.name}`, why);
     };
-    const printer = job.printer_id ? get('SELECT id, name, plate_clear FROM printers WHERE id = ?', job.printer_id) : null;
+    const printer = job.printer_id ? get('SELECT id, name, model, plate_clear FROM printers WHERE id = ?', job.printer_id) : null;
     if (!printer) { hold('The printer it was scheduled on no longer exists.'); continue; }
     if (!printer.plate_clear) {
       hold(`A print finished on ${printer.name} and the build plate has not been marked clear.`);
       continue;
     }
     const r = readinessOn(job, printer);
+    if (r.status === 'model') { hold(`${r.issues.join('. ')}.`); continue; }
     if (r.status === 'offline') {
       if (Date.now() - Date.parse(job.start_at) > OFFLINE_GRACE_MS) hold(`${printer.name} was offline at the scheduled time.`);
       continue;

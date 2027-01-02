@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { api, useData, usePrinterStates, post, put, del, attempt, notify, money, grams, dur, dayTime, slotName, isActive } from '../api';
+import { api, useData, usePrinterStates, post, put, del, attempt, notify, money, grams, dur, dayTime, slotName, trayIndex, isActive } from '../api';
 import type { Tray } from '../api';
-import { FilamentChips, FilamentModal, FilamentPicker, spoolLabel, trayIndex, traysOf } from './Plates';
+import { FilamentChips, FilamentModal, FilamentPicker, spoolLabel, traysOf } from './Plates';
 import { Badge, Bar, Empty, Fields, Finder, finds, Modal, PageHead, Status, Swatch, Tabs } from '../ui';
 
 
@@ -27,7 +27,8 @@ function Ready({ job }: { job: any }) {
   const rs: any[] = job.readiness ?? [];
   const ready = rs.filter((r) => r.status === 'ready');
   if (ready.length) return <Badge kind="ok">Ready on {ready.map((r) => r.printer_name).join(', ')}</Badge>;
-  const r = rs.find((x) => x.status === 'filament') ?? rs.find((x) => x.status === 'busy') ?? rs[0];
+  if (rs.length && rs.every((x) => x.status === 'model')) return <small className="warn-text">{rs.length === 1 ? `${rs[0].issues[0]}.` : `Sliced for the ${job.sliced_for}, and none of your printers is one. Slice it again for the printer you want to use.`}</small>;
+  const r = rs.find((x) => x.status === 'filament') ?? rs.find((x) => x.status === 'busy') ?? rs.find((x) => x.status !== 'model');
   if (!r) return null;
   if (r.status === 'filament') return <small className="warn-text">{r.printer_name}: {r.issues.join('. ')}.</small>;
   return <small className="muted">{r.status === 'busy' ? `Waiting for ${r.printer_name} to be free` : `${r.printer_name} is offline`}</small>;
@@ -46,6 +47,8 @@ function StartModal({ job, onClose, reload }: { job: any; onClose: () => void; r
   const [busy, setBusy] = useState(false);
   const [later, setLater] = useState(!!job.start_at);
   const [at, setAt] = useState(() => localInput(job.start_at ? new Date(job.start_at) : new Date(Date.now() + 3600_000)));
+  // Why this file cannot be printed on a printer: it was sliced for another model.
+  const wrong = (id: number): string | undefined => job.readiness?.find((r: any) => r.printer_id === id && r.status === 'model')?.issues[0];
   const schedule = async () => {
     setBusy(true);
     const ok = await attempt(() => put(`/jobs/${job.id}/schedule`, { start_at: new Date(at).toISOString(), printer_id: printerId, options: opts, filament_choice: choice }), 'Scheduled.');
@@ -56,12 +59,14 @@ function StartModal({ job, onClose, reload }: { job: any; onClose: () => void; r
     }
   };
   useEffect(() => {
-    if (!printerId && printers.length === 1) setPrinterId(printers[0].id);
+    const fits = printers.filter((p) => !wrong(p.id));
+    if (!printerId && fits.length === 1) setPrinterId(fits[0].id);
   }, [printers.length]);
   const s = printerId ? states[printerId] : undefined;
   const plate = files.find((f) => f.id === job.file_id)?.plates.find((p: any) => p.index === job.plate);
   const filaments: any[] = plate?.filaments ?? [];
-  const trays = traysOf(s);
+  // On the H3C every slot has its own tool: leave out those with another nozzle size than the file needs.
+  const trays = traysOf(s).filter((t) => !t.nozzle || !plate?.nozzle || t.nozzle === plate.nozzle);
   // The slot with the filament picked in the queue; -1 when it is not loaded in this printer. Without a pick, the best match.
   const slotFor = (f: any) => {
     const c = job.filament_choice?.[f.id];
@@ -93,7 +98,7 @@ function StartModal({ job, onClose, reload }: { job: any; onClose: () => void; r
         <label className="full"><span>Printer</span>
           <select value={printerId} onChange={(e) => setPrinterId(e.target.value ? Number(e.target.value) : '')}>
             <option value="">Choose a printer</option>
-            {printers.map((p) => <option key={p.id} value={p.id}>{p.name}{states[p.id]?.online ? (isActive(states[p.id]) ? ' (busy)' : '') : ' (offline)'}</option>)}
+            {printers.map((p) => <option key={p.id} value={p.id} disabled={!!wrong(p.id)}>{p.name}{wrong(p.id) ? ` (${p.model}, file is for ${job.sliced_for})` : states[p.id]?.online ? (isActive(states[p.id]) ? ' (busy)' : '') : ' (offline)'}</option>)}
           </select>
         </label>
       </div>
@@ -106,7 +111,8 @@ function StartModal({ job, onClose, reload }: { job: any; onClose: () => void; r
         {later && <label><span>Start at</span><input type="datetime-local" value={at} min={localInput(new Date())} onChange={(e) => setAt(e.target.value)} /></label>}
       </div>
       {later && <div className="notice info">PrintDeck starts this print by itself at that time, with the filament chosen below. It does not start if the printer is busy or offline, the right filament is not loaded, or another print has run on the printer in the meantime. You get a notification if it is skipped.</div>}
-      {printerId && !ready && !later && <div className="notice warn">{s?.online ? 'This printer is busy.' : 'This printer is offline.'}</div>}
+      {printerId && wrong(printerId) && <div className="notice bad">{wrong(printerId)}.</div>}
+      {printerId && !wrong(printerId) && !ready && !later && <div className="notice warn">{s?.online ? 'This printer is busy.' : 'This printer is offline.'}</div>}
       {plate && <p className="muted">Plate {plate.index} · about {dur(plate.prediction_s)} · {grams(plate.weight_g)} of filament</p>}
       {filaments.length > 0 && later && <><h4>Filament</h4><FilamentPicker filaments={filaments} value={choice} onChange={setChoice} printerId={printerId || null} /></>}
       {filaments.length > 0 && printerId && !later && (
@@ -143,8 +149,8 @@ function StartModal({ job, onClose, reload }: { job: any; onClose: () => void; r
         <span className="spacer" />
         <button className="ghost" onClick={onClose}>Cancel</button>
         {later
-          ? <button className="primary" disabled={!printerId || !clear || busy || !at} onClick={schedule}>Schedule</button>
-          : <button className="primary" disabled={!ready || !clear || busy || filaments.some((f) => (mapping[f.id] ?? -1) < 0)} onClick={start}>{busy ? 'Uploading…' : 'Start print'}</button>}
+          ? <button className="primary" disabled={!printerId || !!wrong(printerId) || !clear || busy || !at} onClick={schedule}>Schedule</button>
+          : <button className="primary" disabled={!ready || !!wrong(printerId as number) || !clear || busy || filaments.some((f) => (mapping[f.id] ?? -1) < 0)} onClick={start}>{busy ? 'Uploading…' : 'Start print'}</button>}
       </footer>
     </Modal>
   );
@@ -277,7 +283,7 @@ function Queue({ openId }: { openId?: number }) {
           {j.has_thumb ? <img src={`/api/jobs/${j.id}/thumb?plate=${j.plate}`} alt="" /> : <div className="thumb-blank" />}
           <div className="grow">
             <b>{j.name}</b><br />
-            <small className="muted">{j.printer_name ?? 'Any printer'} · plate {j.plate}{j.plates?.length > 1 ? ` of ${j.plates.length}` : ''}{j.build_number ? <> · <a href={`#/library/project/${j.project_id}`}>{j.project_name}, build {j.build_number}</a></> : null}{j.order_number ? ` · order ${j.order_number}` : ''}</small>
+            <small className="muted">{j.printer_name ?? (j.sliced_for ? `Any ${j.sliced_for}` : 'Any printer')} · plate {j.plate}{j.plates?.length > 1 ? ` of ${j.plates.length}` : ''}{j.build_number ? <> · <a href={`#/library/project/${j.project_id}`}>{j.project_name}, build {j.build_number}</a></> : null}{j.order_number ? ` · order ${j.order_number}` : ''}</small>
             <FilamentChips job={j} spools={spools} onClick={() => setFilament(j)} />
             <div className="ready">
               {j.start_at && <Badge kind="info">Starts {dayTime(j.start_at)}</Badge>}

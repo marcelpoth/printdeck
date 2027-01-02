@@ -21,6 +21,7 @@ Self-hosted 3D print management for Bambu Lab printers. One Docker container, ma
 - **Choose the filament**: pick a spool in stock, or a loaded slot, when you add a print to the queue or while it waits there. The print then only starts by itself with that filament. Without a choice, the closest match is used.
 - **Smart queue**: each queued print shows whether it can start now: printer free, right filament loaded, enough left on the spool.
 - **Scheduled starts**: start a queued print by itself at a set time. It is skipped, with a notification, if the printer is busy or offline, the filament is wrong, or another print has run on the printer since you scheduled it.
+- **The right printer**: PrintDeck reads which printer a file was sliced for, and only starts it there. P1 and X1 models can print each other's files.
 - **Print again** from the history, and **failure statistics** per printer, material and file.
 - **Bambu RFID spools** are recognised when loaded, linked to their slot and added to your filament if new (can be turned off under Settings).
 - **Spool labels with QR codes**: print labels and scan one with your phone to open the spool and link it to a slot.
@@ -89,6 +90,16 @@ and Settings → Device), then add the printer under Printers.
 - The printer shows its camera to one app at a time. If the camera view is open in Bambu Studio, OrcaSlicer or Bambu Handy, PrintDeck gets no picture until you close it there.
 - TrueNAS must be able to reach the printer on ports 8883 (status), 990 (file upload) and 6000 or 322 (camera).
 
+### H3C
+
+Choose **H3C** as the model. PrintDeck shows the nine slots of its AMS 3H and starts prints on them.
+
+- Turn on **LAN Only Liveview** on the printer to see its camera.
+- When the printer reports the nozzle size of each tool, a slot whose tool has another size than the file was sliced for is not used.
+- Prints from the external inputs on the tools are not supported; start those in Bambu Studio.
+- The slot behind the 2.85 mm tool is not told apart from the others. With TPU loaded in more than one slot, check the slot before you start.
+- A print started in Bambu Studio is logged, but its filament has to be added by hand if the printer does not give out the file.
+
 ## Printing from the app
 
 Slice in Bambu Studio or OrcaSlicer and export the sliced plate, or all plates in one file (**File → Export → Export
@@ -126,6 +137,7 @@ curl -H "Authorization: Bearer $KEY" -F file=@batch.todo.zip http://<truenas-ip>
 ```bash
 npm install && npm --prefix web install
 npm run mock                                   # simulated printer: 127.0.0.1, serial 01P00A000000001, code 12345678
+MOCK_MODEL=H3C MOCK_HOST=127.0.0.2 npm run mock # a simulated H3C beside it: 127.0.0.2, serial 32X00A000000001, same code
 BAMBU_FTP_PORT=9990 npm run dev                # API on :8080
 npm --prefix web run dev                       # UI with hot reload on :5173
 ```

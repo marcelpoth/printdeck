@@ -63,6 +63,21 @@ export async function adoptFile(source: string, name: string, options: { note?: 
   return (await placeFile(stored, name, options)).id;
 }
 
+/** Files added before PrintDeck looked at which printer they were sliced for: reads that from them once. */
+export async function readSlicedFor() {
+  for (const f of all('SELECT id, path, plates FROM files WHERE printable = 1')) {
+    const plates = platesOf(f);
+    if (plates.every((p) => p.printer !== undefined)) continue;
+    const info = await parse3mf(f.path).catch(() => null);
+    if (!info) continue;
+    for (const p of plates) {
+      const read = info.plates.find((x) => x.index === p.index);
+      Object.assign(p, { printer: read?.printer ?? '', nozzle: read?.nozzle });
+    }
+    run('UPDATE files SET plates = ? WHERE id = ?', JSON.stringify(plates), f.id);
+  }
+}
+
 /** Deletes one version of a file. If it was the one in use, the newest that is left takes over. */
 export function deleteFile(f: any) {
   run('DELETE FROM files WHERE id = ?', f.id);

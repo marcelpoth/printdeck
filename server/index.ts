@@ -12,8 +12,8 @@ import { cameraFrame, cameraProblem, stopCamera } from './camera.ts';
 import { parse3mf } from './threemf.ts';
 import { notify, channelNames } from './notify.ts';
 import { loadErrorTexts } from './errors.ts';
-import { readiness, startJob, runSchedule, syncSpools } from './queue.ts';
-import { addFile, cleanName, deleteFile, placeFile, storagePath, queueFile, scanInbox, plateImage, INBOX_DIR } from './library.ts';
+import { readiness, startJob, runSchedule, syncSpools, wrongModel } from './queue.ts';
+import { addFile, cleanName, deleteFile, placeFile, storagePath, queueFile, scanInbox, plateImage, readSlicedFor, INBOX_DIR } from './library.ts';
 import { makeCurrent, makeVersion, moveFile, moveLibraryToProjects } from './projects.ts';
 import { buildUsing, orderExtraCost, progress, syncBuild, takeFromStock } from './builds.ts';
 import { projectRoutes } from './project-routes.ts';
@@ -23,7 +23,7 @@ import { nextJobFor, plateCleared, syncOrder, queueOrder, search } from './flow.
 import { orderPdf } from './pdf.ts';
 import { startExtras, haSync, haStatus, plugEnergy, validPlugHost, PLUG_TYPES, spoolsToDry, dryLimits, listBackups, runBackup, BACKUP_DIR } from './extras.ts';
 import { importTodos, isTodoBundle, listTodos, saveTodo, todosDue } from './todos.ts';
-import { trackState, expireStarting, finalizeJob, setJobFilaments, recalcCosts, requestCancel } from './jobs.ts';
+import { jobPlate, trackState, expireStarting, finalizeJob, setJobFilaments, recalcCosts, requestCancel } from './jobs.ts';
 
 const PORT = Number(process.env.PORT || 8080);
 const MAX_UPLOAD = Number(process.env.MAX_UPLOAD_MB || 2048) * 1024 * 1024;
@@ -469,7 +469,8 @@ const withFilaments = (j: any) => ({ ...j, ams_snapshot: undefined, plate_info: 
 /** For a queued print: the filaments its plate was sliced for, and the plates of its file. */
 const slicedFor = (j: any) => {
   const plates = j.file_id ? platesOf(get('SELECT plates FROM files WHERE id = ?', j.file_id)) : [];
-  return { needs: plates.find((p) => p.index === j.plate)?.filaments ?? [], plates: plates.map((p) => p.index) };
+  const plate = plates.find((p) => p.index === j.plate);
+  return { needs: plate?.filaments ?? [], plates: plates.map((p) => p.index), sliced_for: plate?.printer || null };
 };
 app.get('/api/jobs', async (req: any) => {
   const active = req.query.view !== 'history';
@@ -585,6 +586,8 @@ app.put('/api/jobs/:id/schedule', async (req: any) => {
   if (isNaN(at.getTime()) || at.getTime() < Date.now() + 30_000) throw fail(400, 'Choose a time in the future');
   const printerId = b.printer_id ?? job.printer_id;
   if (!printerId || !get('SELECT 1 FROM printers WHERE id = ?', printerId)) throw fail(400, 'Choose a printer');
+  const wrong = wrongModel(jobPlate(job), printerRow(printerId));
+  if (wrong) throw fail(400, `${wrong}.`);
   run('UPDATE printers SET plate_clear = 1 WHERE id = ?', printerId); // confirmed in the dialog
   if (b.filament_choice !== undefined) saveChoice(job, b.filament_choice);
   run('UPDATE jobs SET start_at = ?, scheduled_at = ?, schedule_note = NULL, printer_id = ?, options = ? WHERE id = ?', at.toISOString(), new Date().toISOString(), printerId, JSON.stringify(b.options ?? {}), job.id);
@@ -851,6 +854,7 @@ if (fs.existsSync(WEB_DIR)) {
 }
 
 moveLibraryToProjects();
+await readSlicedFor();
 run('DELETE FROM sessions WHERE expires < ?', Date.now());
 loadErrorTexts();
 printers.start();

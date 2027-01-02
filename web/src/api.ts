@@ -64,7 +64,7 @@ export function useStored<T extends object>(key: string, initial: T, store: Stor
 }
 
 // ----- Live printer state -----
-export interface Tray { ams_id: number; tray_id: number; type: string; color: string; name: string; remain: number; uuid: string; weight: number }
+export interface Tray { ams_id: number; tray_id: number; type: string; color: string; name: string; remain: number; uuid: string; weight: number; nozzle?: number }
 export interface PState {
   id: number; online: boolean; error: string | null; gcode_state: string; percent: number; remaining_min: number;
   layer: number; total_layers: number; nozzle: number; nozzle_target: number; bed: number; bed_target: number;
@@ -118,4 +118,8 @@ export const day = (iso?: string | null) => (iso ? new Date(iso.includes('T') ? 
 export const dayTime = (iso?: string | null) =>
   iso ? new Date(iso.includes('T') ? iso : iso.replace(' ', 'T') + 'Z').toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
 export const bytes = (n: number) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
-export const slotName = (ams_id: number | null, tray_id: number | null) => (ams_id == null ? '' : ams_id === 255 ? 'External spool' : `AMS ${String.fromCharCode(65 + ams_id)}${(tray_id ?? 0) + 1}`);
+// An AMS has four slots, the H3C's AMS 3H (unit 32) has nine, and an AMS HT (from 128) has one. The server numbers slots the same way in server/models.ts.
+export const amsName = (id: number) => (id === 32 ? 'AMS 3H' : id >= 128 ? `AMS HT ${String.fromCharCode(65 + id - 128)}` : `AMS ${String.fromCharCode(65 + id)}`);
+export const slotName = (ams_id: number | null, tray_id: number | null) =>
+  (ams_id == null ? '' : ams_id === 255 ? 'External spool' : ams_id === 32 ? `Slot ${(tray_id ?? 0) + 1}` : ams_id >= 128 ? amsName(ams_id) : `${amsName(ams_id)}${(tray_id ?? 0) + 1}`);
+export const trayIndex = (t: Tray) => (t.ams_id === 255 ? 254 : t.ams_id === 32 ? 28 + t.tray_id : t.ams_id >= 128 ? t.ams_id : t.ams_id * 4 + t.tray_id);

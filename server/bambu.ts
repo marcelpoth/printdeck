@@ -7,16 +7,17 @@ import path from 'node:path';
 import { all } from './db.ts';
 import { problemsOf } from './errors.ts';
 import type { Problem } from './errors.ts';
+import { AMS_3H, EXTERNAL, slotAt, slotIndex } from './models.ts';
 
 const MQTT_PORT = Number(process.env.BAMBU_MQTT_PORT || 8883);
 const FTP_PORT = Number(process.env.BAMBU_FTP_PORT || 990);
 
 export const ACTIVE_STATES = ['RUNNING', 'PREPARE', 'SLICING', 'PAUSE'];
-export const RTSP_MODELS = ['X1C', 'X1E', 'X1', 'H2D', 'H2S', 'P2S'];
+export const RTSP_MODELS = ['X1C', 'X1E', 'X1', 'H2D', 'H2S', 'P2S', 'H3C'];
 /** Models without a chamber temperature sensor: they report a meaningless fixed value. */
 const NO_CHAMBER_SENSOR = ['P1P', 'P1S', 'A1', 'A1 mini'];
 
-export interface Tray { ams_id: number; tray_id: number; type: string; color: string; name: string; remain: number; uuid: string; weight: number }
+export interface Tray { ams_id: number; tray_id: number; type: string; color: string; name: string; remain: number; uuid: string; weight: number; nozzle?: number }
 export interface PrinterState {
   id: number; online: boolean; error: string | null; updated: number;
   gcode_state: string; percent: number; remaining_min: number; layer: number; total_layers: number;
@@ -33,6 +34,25 @@ function merge(target: any, src: any) {
 }
 
 const num = (v: any, d = 0) => (v === undefined || v === null || v === '' || isNaN(Number(v)) ? d : Number(v));
+
+/** Newer printers pack a temperature and its target into one number. */
+const unpack = (v: any) => (v === undefined || v === null || isNaN(Number(v)) ? undefined : { now: Number(v) & 0xffff, target: Number(v) >>> 16 });
+
+/** The H3C's slot in use, as [unit, slot]. Its plain "tray_now" only counts the slots of the AMS 3H, so the toolhead's own report goes first. */
+function slotInUse3h(r: any): [number, number] | null {
+  const snow = r.device?.extruder?.info?.[0]?.snow;
+  if (snow !== undefined) return (Number(snow) & 0xff) < 9 ? [Number(snow) >> 8, Number(snow) & 0xff] : null;
+  const now = num(r.ams?.tray_now, 255);
+  return now < 9 ? [AMS_3H, now] : null;
+}
+
+/** Nozzle size of the H3C tool that a slot of the AMS 3H feeds, if the printer reports it. Docked tools are numbered from 16; the mounted one is 0. */
+function toolNozzle(r: any, slot: number): number | undefined {
+  const tools: any[] = r.device?.nozzle?.info ?? [];
+  const inUse = slotInUse3h(r);
+  const tool = tools.find((n) => Number(n.id) === 16 + slot) ?? (inUse?.[0] === AMS_3H && inUse[1] === slot ? tools.find((n) => Number(n.id) === 0) : undefined);
+  return num(tool?.diameter) || undefined;
+}
 
 function toTray(t: any, ams_id: number): Tray {
   return {
@@ -170,6 +190,11 @@ export class PrinterConn extends EventEmitter {
     const remote = name.replace(/[^\w.\- ()]/g, '_').replace(/(\.gcode)?\.3mf$/i, '') + '.gcode.3mf';
     await this.upload(localPath, remote);
     const useAms = amsMapping.some((m) => m >= 0 && m < 254);
+    const h3c = this.row.model === 'H3C';
+    const level = opts.bed_levelling === undefined || !!opts.bed_levelling; // the app sends 0 when it is turned off
+    if (h3c && amsMapping.includes(254)) throw new Error('Printing from an external spool is not supported on the H3C');
+    // A list longer than this leaves the H3C hanging at the start of the print.
+    if (amsMapping.length > 32) throw new Error('This file has more than 32 filaments');
     const url = RTSP_MODELS.includes(this.row.model) ? `ftp:///${remote}` : `file:///sdcard/${remote}`;
     this.send({
       print: {
@@ -180,23 +205,34 @@ export class PrinterConn extends EventEmitter {
         file: '', url, md5: '',
         timelapse: !!opts.timelapse,
         bed_type: 'auto',
-        bed_levelling: opts.bed_levelling !== false,
+        bed_levelling: level,
         flow_cali: !!opts.flow_cali,
         vibration_cali: !!opts.vibration_cali,
         layer_inspect: !!opts.layer_inspect,
         ams_mapping: amsMapping,
         use_ams: useAms,
+        // The H3C also wants each slot as a unit and a slot, and lines up its tools when it finds that necessary (2 = automatic).
+        ...(h3c ? {
+          ams_mapping2: amsMapping.map((m) => { const s = slotAt(m); return { ams_id: s?.ams_id ?? 255, slot_id: s?.tray_id ?? 255 }; }),
+          bed_leveling: level, auto_bed_leveling: level ? 1 : 0,
+          nozzle_offset_cali: 2, extrude_cali_flag: 2, extrude_cali_manual_mode: 0,
+        } : {}),
       },
     });
   }
 
   state(): PrinterState {
     const r = this.raw;
+    const h3c = this.row.model === 'H3C';
+    const inUse = h3c ? slotInUse3h(r) : null;
+    const nozzle = unpack(r.device?.extruder?.info?.[0]?.temp);
+    const bed = unpack(r.device?.bed?.info?.temp);
+    const chamber = r.chamber_temper ?? unpack(r.device?.ctc?.info?.temp)?.now;
     const ams = (r.ams?.ams ?? []).map((a: any) => ({
       id: num(a.id),
       humidity: String(a.humidity ?? ''),
       temp: String(a.temp ?? ''),
-      trays: (a.tray ?? []).map((t: any) => toTray(t, num(a.id))),
+      trays: (a.tray ?? []).map((t: any) => ({ ...toTray(t, num(a.id)), nozzle: h3c && num(a.id) === AMS_3H ? toolNozzle(r, num(t.id)) : undefined })),
     }));
     return {
       id: this.row.id,
@@ -208,18 +244,19 @@ export class PrinterConn extends EventEmitter {
       remaining_min: num(r.mc_remaining_time),
       layer: num(r.layer_num),
       total_layers: num(r.total_layer_num),
-      nozzle: num(r.nozzle_temper),
-      nozzle_target: num(r.nozzle_target_temper),
-      bed: num(r.bed_temper),
-      bed_target: num(r.bed_target_temper),
-      chamber: r.chamber_temper === undefined || NO_CHAMBER_SENSOR.includes(this.row.model) ? null : num(r.chamber_temper),
+      nozzle: num(r.nozzle_temper ?? nozzle?.now),
+      nozzle_target: num(r.nozzle_target_temper ?? nozzle?.target),
+      bed: num(r.bed_temper ?? bed?.now),
+      bed_target: num(r.bed_target_temper ?? bed?.target),
+      chamber: chamber === undefined || NO_CHAMBER_SENSOR.includes(this.row.model) ? null : num(chamber),
       job_name: r.subtask_name || r.gcode_file || '',
       speed_level: num(r.spd_lvl, 2),
       light: (r.lights_report ?? []).some((l: any) => l.node === 'chamber_light' && l.mode === 'on'),
       problems: problemsOf(r),
       ams,
-      external: r.vt_tray ? toTray({ ...r.vt_tray, id: 254 }, 255) : null,
-      tray_now: num(r.ams?.tray_now, 255),
+      // The H3C has an external input on every tool, which this app does not handle.
+      external: r.vt_tray && !h3c ? toTray({ ...r.vt_tray, id: 254 }, EXTERNAL) : null,
+      tray_now: !h3c ? num(r.ams?.tray_now, 255) : inUse && inUse[0] !== 255 ? slotIndex({ ams_id: inUse[0], tray_id: inUse[1] }) : 255,
     };
   }
 }

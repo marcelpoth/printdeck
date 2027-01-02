@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
-import { notify, api, useData, usePrinterStates, post, put, del, attempt, isActive, STATE_LABEL, slotName, grams } from '../api';
+import { notify, api, useData, usePrinterStates, post, put, del, attempt, isActive, STATE_LABEL, amsName, slotName, trayIndex, grams } from '../api';
 import type { PState, Tray } from '../api';
 import { Badge, Empty, FormModal, Modal, PageHead, Ring, STATUS_KIND, Swatch } from '../ui';
 import type { Field } from '../ui';
 
-const MODELS = ['A1 mini', 'A1', 'P1P', 'P1S', 'P2S', 'X1', 'X1C', 'X1E', 'H2S', 'H2D'];
+const MODELS = ['A1 mini', 'A1', 'P1P', 'P1S', 'P2S', 'X1', 'X1C', 'X1E', 'H2S', 'H2D', 'H3C'];
 const printerFields = (editing: boolean): Field[] => [
   { key: 'name', label: 'Name', required: true },
   { key: 'model', label: 'Model', type: 'select', required: true, options: MODELS.map((m) => ({ value: m, label: m })) },
@@ -13,8 +13,8 @@ const printerFields = (editing: boolean): Field[] => [
   { key: 'access_code', label: 'LAN access code', type: 'password', required: !editing, hint: editing ? 'Leave blank to keep the current code.' : 'On the printer: Settings → Network / LAN Only Mode.' },
   { key: 'camera', label: 'Camera', type: 'select', required: true, options: [
     { value: 'auto', label: 'Automatic (by model)' }, { value: 'jpeg', label: 'Image stream (A1 / P1 series)' },
-    { value: 'rtsp', label: 'RTSP video (X1 / H2 series)' }, { value: 'off', label: 'Off' }] },
-  { key: 'power_watts', label: 'Average power (W)', type: 'number', hint: 'Used for the electricity cost of each print.' },
+    { value: 'rtsp', label: 'RTSP video (X1 / H2 / H3 series)' }, { value: 'off', label: 'Off' }] },
+  { key: 'power_watts', label: 'Average power (W)', type: 'number', hint: 'Used for the electricity cost of each print. Roughly 120 W for a P1S and 240 W for an H3C, both with PLA.' },
   { key: 'hourly_rate', label: 'Machine rate per hour', type: 'number', hint: 'Wear and depreciation added to each print.' },
   { key: 'plug_type', label: 'Smart plug that measures energy', type: 'select', options: [{ value: 'shelly', label: 'Shelly Plus / Gen 2 or newer' }, { value: 'shelly1', label: 'Shelly Plug (first generation)' }, { value: 'tasmota', label: 'Tasmota' }], hint: 'Replaces the estimate with the measured electricity of each print.' },
   { key: 'plug_host', label: 'Address of the plug', placeholder: '192.168.1.60', hint: 'The plug must allow reading without a password.' },
@@ -37,7 +37,6 @@ export function PrinterCard({ printer, state }: { printer: any; state?: PState }
   const active = isActive(state);
   const kind = STATUS_KIND[state?.gcode_state ?? 'OFFLINE'] ?? 'muted';
   const trays = state ? [...state.ams.flatMap((a) => a.trays), ...(state.external?.type ? [state.external] : [])] : [];
-  const now = state ? (state.tray_now === 254 ? '255-254' : state.tray_now < 16 ? `${Math.floor(state.tray_now / 4)}-${state.tray_now % 4}` : '') : '';
   const problem = state?.online && state.problems.find((p) => p.severe);
   return (
     <a className={`card printer-card ${kind}`} href={`#/printers/${printer.id}`}>
@@ -63,7 +62,7 @@ export function PrinterCard({ printer, state }: { printer: any; state?: PState }
       {state?.online && (
         <div className="pc-foot">
           <div className="trays" aria-label="Loaded filament">
-            {trays.map((t) => <span key={`${t.ams_id}-${t.tray_id}`} className={'tray' + (t.type ? '' : ' none') + (now === `${t.ams_id}-${t.tray_id}` ? ' now' : '')} style={{ background: t.type ? t.color : undefined }} title={t.type ? `${slotName(t.ams_id, t.tray_id)}: ${t.name || t.type}` : `${slotName(t.ams_id, t.tray_id)}: empty`} />)}
+            {trays.map((t) => <span key={`${t.ams_id}-${t.tray_id}`} className={'tray' + (t.type ? '' : ' none') + (state.tray_now === trayIndex(t) ? ' now' : '')} style={{ background: t.type ? t.color : undefined }} title={t.type ? `${slotName(t.ams_id, t.tray_id)}: ${t.name || t.type}` : `${slotName(t.ams_id, t.tray_id)}: empty`} />)}
           </div>
           <div className="temps">
             <span>Nozzle <b>{Math.round(state.nozzle)}°</b></span>
@@ -170,7 +169,6 @@ export function PrinterDetail({ id }: { id: number }) {
   const cmd = (action: string, value?: any) => attempt(() => post(`/printers/${id}/command`, { action, value }));
   const active = isActive(s);
   const trays: Tray[] = s ? [...s.ams.flatMap((a) => a.trays), ...(s.external ? [s.external] : [])] : [];
-  const trayNow = s ? (s.tray_now === 254 ? '255-254' : s.tray_now < 16 ? `${Math.floor(s.tray_now / 4)}-${s.tray_now % 4}` : '') : '';
 
   return (
     <>
@@ -219,15 +217,15 @@ export function PrinterDetail({ id }: { id: number }) {
         </section>
       </div>
       <section className="panel">
-        <div className="row"><h3>Filament slots</h3>{s?.ams.map((a) => a.humidity !== '' && a.humidity != null ? <span key={a.id} className="muted" title="Humidity level reported by the AMS, from 5 (dry) to 1 (humid)">AMS {String.fromCharCode(65 + a.id)} dryness {a.humidity}/5{Number(a.humidity) <= 2 ? <> <Badge kind="warn">Humid</Badge></> : null}</span> : null)}</div>
+        <div className="row"><h3>Filament slots</h3>{s?.ams.map((a) => a.humidity !== '' && a.humidity != null ? <span key={a.id} className="muted" title="Humidity level reported by the AMS, from 5 (dry) to 1 (humid)">{amsName(a.id)} dryness {a.humidity}/5{Number(a.humidity) <= 2 ? <> <Badge kind="warn">Humid</Badge></> : null}</span> : null)}</div>
         {!trays.length && <p className="muted">{s?.online ? 'No AMS or spool information reported yet.' : 'Connect the printer to see its filament slots.'}</p>}
         <div className="grid slots">
           {trays.map((t) => {
             const spool = spools.find((x) => x.printer_id === id && x.ams_id === t.ams_id && x.tray_id === t.tray_id);
             return (
-              <button key={`${t.ams_id}-${t.tray_id}`} className={'slot' + (trayNow === `${t.ams_id}-${t.tray_id}` ? ' in-use' : '')} onClick={() => setSlot(t)}>
+              <button key={`${t.ams_id}-${t.tray_id}`} className={'slot' + (s?.tray_now === trayIndex(t) ? ' in-use' : '')} onClick={() => setSlot(t)}>
                 <span className="slot-color" style={{ background: t.type ? t.color : 'transparent' }} />
-                <b>{slotName(t.ams_id, t.tray_id)}</b>
+                <b>{slotName(t.ams_id, t.tray_id)}{t.nozzle ? <small className="muted"> · {t.nozzle} mm nozzle</small> : null}</b>
                 <span>{t.type ? `${t.name || t.type}${t.remain >= 0 ? ` · ${t.remain}%` : ''}` : 'Empty'}</span>
                 <small className={spool ? '' : 'muted'}>{spool ? `${[spool.brand, spool.color_name].filter(Boolean).join(' ') || spool.material} · ${grams(spool.remaining_g)}` : 'No spool linked'}</small>
               </button>

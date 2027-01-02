@@ -1,6 +1,7 @@
 // A simulated Bambu Lab printer for development: MQTT status and commands, FTPS upload and a camera stream.
 // Run with `npm run mock`, then add a printer in the app with IP 127.0.0.1, the serial and access code below,
-// and start the app with BAMBU_FTP_PORT=9990.
+// and start the app with BAMBU_FTP_PORT=9990. With MOCK_MODEL=H3C it acts as an H3C, and MOCK_HOST (for example 127.0.0.2)
+// lets a second printer run beside the first on the same ports.
 import * as aedesModule from 'aedes';
 import tls from 'node:tls';
 import fs from 'node:fs';
@@ -8,7 +9,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
 
-const SERIAL = process.env.MOCK_SERIAL || '01P00A000000001';
+const H3C = process.env.MOCK_MODEL === 'H3C';
+const HOST = process.env.MOCK_HOST || '127.0.0.1';
+const SERIAL = process.env.MOCK_SERIAL || (H3C ? '32X00A000000001' : '01P00A000000001');
 const CODE = process.env.MOCK_CODE || '12345678';
 const MQTT_PORT = Number(process.env.MOCK_MQTT_PORT || 8883);
 const FTP_PORT = Number(process.env.MOCK_FTP_PORT || 9990);
@@ -40,6 +43,31 @@ const st: any = {
   },
   vt_tray: { id: '254', tray_type: '', tray_color: '00000000', remain: 0 },
 };
+// The H3C: nine slots in one unit, each with its own tool, and temperatures and the slot in use reported per device part.
+const tool = (slot: number) => ({ id: 16 + slot, diameter: slot === 5 ? 0.6 : 0.4 });
+if (H3C) {
+  for (const k of ['nozzle_temper', 'nozzle_target_temper', 'chamber_temper', 'vt_tray']) delete st[k];
+  const loaded: Record<number, any> = {
+    0: { tray_type: 'PLA', tray_sub_brands: 'PLA Basic', tray_color: 'FFFFFFFF', remain: 90 },
+    2: { tray_type: 'PETG', tray_sub_brands: 'PETG HF', tray_color: '1E63D0FF', remain: 70 },
+    5: { tray_type: 'ASA', tray_sub_brands: 'ASA', tray_color: '808080FF', remain: 60 },
+    8: { tray_type: 'PLA', tray_sub_brands: 'PLA Matte', tray_color: '000000FF', remain: 40 },
+  };
+  st.ams.ams = [{ id: '32', humidity: '4', temp: '24.0', tray: Array.from({ length: 9 }, (_, i) => ({ id: String(i), ...loaded[i] })) }];
+  st.device = { extruder: { info: [{ id: 0, temp: 24, snow: 65535 }] }, nozzle: { info: Array.from({ length: 9 }, (_, i) => tool(i)) }, ctc: { info: { temp: (45 << 16) + 31 } } };
+}
+/** Puts the tool of a slot in the toolhead, where it is numbered 0, or docks it again. */
+function mount(slot: number | null) {
+  st.ams.tray_now = String(slot ?? 255);
+  if (!H3C) return;
+  st.device.extruder.info[0].snow = slot === null ? 65535 : (32 << 8) + slot;
+  st.device.nozzle.info = Array.from({ length: 9 }, (_, i) => ({ ...tool(i), id: i === slot ? 0 : 16 + i }));
+}
+/** What the H3C does not accept: slots that are not its own, or a list of units and slots that says something else. */
+const refused = (p: any) => H3C && !(p.ams_mapping?.length <= 32 && p.ams_mapping2?.length === p.ams_mapping.length && p.ams_mapping.every((m: number, i: number) => {
+  const to = p.ams_mapping2[i];
+  return m === -1 ? to.ams_id === 255 && to.slot_id === 255 : m >= 28 && m <= 36 && to.ams_id === 32 && to.slot_id === m - 28;
+}));
 let elapsed = 0;
 let activeTray = 0;
 
@@ -67,12 +95,16 @@ aedes.on('publish', (packet: any, client: any) => {
     if (!fs.existsSync(path.join(dir, 'sdcard', file))) {
       console.log('project_file: not on SD card:', file);
       st.print_error = 83902467;
+    } else if (refused(p)) {
+      console.log('project_file: wrong slots for an H3C', JSON.stringify(p));
+      st.print_error = 83902467;
     } else {
       console.log('Starting print', file, 'plate', p.param, 'ams_mapping', JSON.stringify(p.ams_mapping));
       elapsed = 0;
-      activeTray = (p.ams_mapping ?? []).find((m: number) => m >= 0 && m < 16) ?? 0;
+      const first = (p.ams_mapping ?? []).find((m: number) => m >= 0 && m < 254) ?? 0;
+      activeTray = H3C ? first - 28 : first;
       Object.assign(st, { ams_mapping: p.ams_mapping, plate_idx: Number(/plate_(\d+)/.exec(p.param || '')?.[1] || 1), gcode_state: 'PREPARE', subtask_name: p.subtask_name, gcode_file: file, mc_percent: 0, layer_num: 0, total_layer_num: 120, print_error: 0, hms: [], nozzle_target_temper: 220, bed_target_temper: 55, mc_remaining_time: Math.ceil(PRINT_SECONDS / 60) });
-      st.ams.tray_now = String(activeTray);
+      mount(activeTray);
     }
   }
   console.log('command:', JSON.stringify(msg).slice(0, 160));
@@ -81,7 +113,11 @@ aedes.on('publish', (packet: any, client: any) => {
 
 setInterval(() => {
   const heat = (cur: number, target: number, room: number) => +(cur + ((target || room) - cur) * 0.25).toFixed(1);
-  st.nozzle_temper = heat(st.nozzle_temper, st.nozzle_target_temper, 24);
+  if (H3C) {
+    const e = st.device.extruder.info[0];
+    const target = st.nozzle_target_temper || 0;
+    e.temp = target * 65536 + Math.round(heat(e.temp & 0xffff, target, 24));
+  } else st.nozzle_temper = heat(st.nozzle_temper, st.nozzle_target_temper, 24);
   st.bed_temper = heat(st.bed_temper, st.bed_target_temper, 23);
   if (st.gcode_state === 'PREPARE' && ++elapsed >= 4) { st.gcode_state = 'RUNNING'; elapsed = 0; }
   else if (st.gcode_state === 'RUNNING') {
@@ -93,14 +129,14 @@ setInterval(() => {
       const tray = st.ams.ams[0].tray[activeTray];
       if (tray?.remain) tray.remain -= 2;
       Object.assign(st, { gcode_state: 'FINISH', nozzle_target_temper: 0, bed_target_temper: 0, mc_remaining_time: 0 });
-      st.ams.tray_now = '255';
+      mount(null);
       console.log('Print finished');
     }
   }
   push();
 }, 1000);
 
-tls.createServer(creds, aedes.handle).listen(MQTT_PORT, () => console.log(`MQTT  :${MQTT_PORT}  serial ${SERIAL}  access code ${CODE}`));
+tls.createServer(creds, aedes.handle).listen(MQTT_PORT, HOST, () => console.log(`MQTT  :${MQTT_PORT}  serial ${SERIAL}  access code ${CODE}`));
 
 // ----- Minimal implicit-TLS FTP server (upload only) -----
 tls.createServer(creds, (sock) => {
@@ -144,10 +180,10 @@ tls.createServer(creds, (sock) => {
         case 'PASV': {
           if (!authed) { say('530 Not logged in'); break; }
           pasv?.close();
-          data = new Promise((resolve) => { pasv = tls.createServer(creds, resolve).listen(0, '127.0.0.1'); });
+          data = new Promise((resolve) => { pasv = tls.createServer(creds, resolve).listen(0, HOST); });
           await new Promise((r) => pasv!.once('listening', r));
           const port = (pasv!.address() as any).port;
-          say(`227 Entering Passive Mode (127,0,0,1,${port >> 8},${port & 255})`);
+          say(`227 Entering Passive Mode (${HOST.replaceAll('.', ',')},${port >> 8},${port & 255})`);
           break;
         }
         case 'STOR': {
@@ -163,7 +199,7 @@ tls.createServer(creds, (sock) => {
       }
     }
   });
-}).listen(FTP_PORT, () => console.log(`FTPS  :${FTP_PORT}`));
+}).listen(FTP_PORT, HOST, () => console.log(`FTPS  :${FTP_PORT}`));
 
 // ----- Camera: P1/A1 style JPEG frames -----
 let frames: Buffer[] = [];
@@ -186,5 +222,5 @@ if (frames.length) {
       }, 1000);
     });
     sock.on('close', () => clearInterval(timer));
-  }).listen(CAM_PORT, () => console.log(`Camera :${CAM_PORT}`));
+  }).listen(CAM_PORT, HOST, () => console.log(`Camera :${CAM_PORT}`));
 }
