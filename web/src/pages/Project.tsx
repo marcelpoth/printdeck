@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { api, attempt, bytes, day, dayTime, del, dur, grams, money, notify, post, put, useData, usePrinterStates } from '../api';
 import { Badge, Bar, Empty, Fields, FormModal, Modal, PageHead, Status, Swatch, Tabs } from '../ui';
+import { TodoList } from './Todos';
 import { FilamentPicker, mergeFilaments, PlatePicker } from './Plates';
 import { uploadFiles } from './Library';
 import { PROJECT_FIELDS, STAGE_KIND, STAGE_LABEL } from './projectFields';
@@ -244,7 +245,6 @@ export function ProjectPage({ id }: { id: number }) {
   const [build, setBuild] = useState<any>(null);
   const [edit, setEdit] = useState(false);
   const [merge, setMerge] = useState(false);
-  const [todo, setTodo] = useState(false);
   const [drag, setDrag] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const states = Object.values(usePrinterStates()).map((s) => s.gcode_state).join();
@@ -343,13 +343,7 @@ export function ProjectPage({ id }: { id: number }) {
           ))}</div>
         </>
       )}
-      {tab === 'todos' && (
-        <>
-          <p><button onClick={() => setTodo(true)}>Add to-do</button></p>
-          {!p.todos.length && <Empty>Nothing to do for this project.</Empty>}
-          {p.todos.length > 0 && <ul className="list panel">{p.todos.map((t: any) => <li key={t.id}><a className="grow" href={`#/todo/${t.id}`}>{t.title}</a>{t.steps.length > 0 && <small className="muted">{t.steps.filter((s: any) => s.done).length} of {t.steps.length} steps</small>}{t.done_at ? <Badge kind="ok">Done</Badge> : t.due_date ? <small className="muted">due {day(t.due_date + 'T12:00:00')}</small> : null}</li>)}</ul>}
-        </>
-      )}
+      {tab === 'todos' && <TodoList todos={p.todos} reload={reload} projectId={p.id} />}
       {tab === 'history' && (!p.jobs.length ? <Empty>Nothing from this project has been printed yet.</Empty> : (
         <div className="table-wrap"><table className="cards">
           <thead><tr><th>Print</th><th>Finished</th><th className="num">Duration</th><th className="num">Filament</th><th className="num">Cost</th><th>Result</th></tr></thead>
@@ -369,8 +363,6 @@ export function ProjectPage({ id }: { id: number }) {
       {merge && <FormModal title="Merge with another project" saveLabel="Merge" initial={{}} onClose={() => setMerge(false)}
         fields={[{ key: 'into', label: 'Move everything to', type: 'select', required: true, full: true, options: [{ value: '', label: 'Choose a project' }, ...projects.filter((x) => x.id !== p.id).map((x) => ({ value: x.id, label: x.name }))], hint: `Files, photos, to-dos and builds move there, and “${p.name}” is removed.` }]}
         onSave={(v) => post(`/projects/${p.id}/merge`, { into: v.into }).then(() => { location.hash = `#/library/project/${v.into}`; })} />}
-      {todo && <FormModal title="Add to-do" initial={{}} onClose={() => setTodo(false)} fields={[{ key: 'title', label: 'What to do', required: true, full: true }, { key: 'due_date', label: 'Due', type: 'date' }, { key: 'step_lines', label: 'Steps', type: 'textarea', hint: 'One step per line' }]}
-        onSave={({ step_lines, ...v }) => post('/todos', { ...v, project_id: p.id, steps: String(step_lines ?? '').split('\n').map((s) => ({ text: s })) }).then(reload)} />}
     </div>
   );
 }
